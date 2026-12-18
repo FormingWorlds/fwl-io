@@ -38,29 +38,48 @@ def test_committed_registries_match_live_zenodo_records():
         )
 
 
+def _client_refused(exc):
+    """Whether Zenodo refused the client: a 403 with an HTML page. The API answers for a
+    restricted record with JSON, so any other 403 is a fault of the record."""
+    response = getattr(exc, 'response', None)
+    if response is None or response.status_code != 403:
+        return False
+    return 'html' in response.headers.get('Content-Type', '').lower()
+
+
 def _record(doi, tries=4):
-    """Read a Zenodo record; a failed read is tried again, since one timeout is common."""
+    """Read a Zenodo record; a failed read is tried again, since one timeout is common. A
+    restricted, missing or withdrawn record is not."""
     for _ in range(tries - 1):
         try:
             return fetch_zenodo_record(doi)
-        except requests.RequestException:
+        except requests.RequestException as exc:
+            status = getattr(exc.response, 'status_code', None)
+            if status in (403, 404, 410) and not _client_refused(exc):
+                raise
             time.sleep(15)
     return fetch_zenodo_record(doi)
 
 
 def test_shared_manifest_records_are_in_a_zenodo_community():
     """Every record that the shared manifest pins is an accepted record of a community of
-    the framework. Every record is read before the test fails."""
+    the framework. Every record is read before the test fails, but the reads stop when
+    Zenodo refuses the client, and the test then skips unless it found a fault before."""
     records = sorted({ds.zenodo for ds in load_manifest(shared_manifest_path())})
     assert records, 'the shared manifest declares no datasets'
-    outside, unread = [], []
-    for doi in records:
+    outside, unread, refused = [], [], None
+    for count, doi in enumerate(records):
         try:
             if not in_community(_record(doi)):
                 outside.append(doi)
         except (requests.RequestException, ValueError, AttributeError) as exc:
+            if _client_refused(exc):
+                refused = f'{doi} after {count} of {len(records)} records'
+                break
             unread.append(f'{doi} ({exc})')
     assert not (outside or unread), (
         f'not in a Zenodo community of {ZENODO_COMMUNITIES}: {outside}; '
         f'not read after the retries: {unread}'
     )
+    if refused:
+        pytest.skip(f'Zenodo refused this client (HTTP 403 with an HTML page) at {refused}')

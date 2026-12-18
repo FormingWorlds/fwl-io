@@ -1,0 +1,140 @@
+"""Which answers of Zenodo skip the live community check of ``test_live``, and which fail it.
+The record reads are replaced by stubs, so nothing here reaches the network."""
+
+import pytest
+import requests
+import test_live as live
+
+from fwl_io.sync import ZENODO_COMMUNITIES
+
+pytestmark = [pytest.mark.unit, pytest.mark.timeout(30)]
+
+ACCEPTED = {'metadata': {'communities': [{'id': ZENODO_COMMUNITIES[0]}]}}
+OUTSIDE = {'metadata': {'communities': [{'id': 'another'}]}}
+TRIES = 4
+
+
+def _http_error(status, content_type=None):
+    """An HTTP error with this status and content type."""
+    response = requests.Response()
+    response.status_code = status
+    if content_type is not None:
+        response.headers['Content-Type'] = content_type
+    return requests.HTTPError(f'HTTP {status}', response=response)
+
+
+REFUSED = _http_error(403, 'text/html; charset=utf-8')
+
+
+@pytest.fixture
+def check(monkeypatch):
+    """Run the live check on records with the given answers per record (the last one
+    repeats); return the outcome ('passed', 'skipped', 'failed'), its text and the reads."""
+
+    def run(*answers):
+        left = {f'10.5281/zenodo.{i}': list(a) for i, a in enumerate(answers, 1)}
+        reads = []
+
+        def fetch(doi):
+            reads.append(int(doi.rsplit('.', 1)[1]))
+            answer = left[doi].pop(0) if len(left[doi]) > 1 else left[doi][0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        pins = [type('Pin', (), {'zenodo': doi})() for doi in left]
+        monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+        monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
+        monkeypatch.setattr(live.time, 'sleep', lambda seconds: None)
+        try:
+            live.test_shared_manifest_records_are_in_a_zenodo_community()
+        except pytest.skip.Exception as exc:
+            return 'skipped', str(exc), reads
+        except AssertionError as exc:
+            return 'failed', str(exc), reads
+        return 'passed', '', reads
+
+    return run
+
+
+@pytest.mark.parametrize('count', [1, 3])
+def test_accepted_records_pass(check, count):
+    """Records of a framework community pass, also a manifest with one record, and each is
+    read once."""
+    outcome, text, reads = check(*[[ACCEPTED]] * count)
+    assert (outcome, text) == ('passed', '')
+    assert reads == list(range(1, count + 1))
+
+
+@pytest.mark.parametrize('content_type', ['text/html; charset=utf-8', 'Text/HTML'])
+def test_a_refused_client_skips_and_stops_the_reads(check, content_type):
+    """A 403 with an HTML page is about the client: after the attempts on the first refused
+    record the check skips and asks for no further record."""
+    outcome, text, reads = check([ACCEPTED], [_http_error(403, content_type)], [ACCEPTED])
+    assert outcome == 'skipped'
+    assert reads == [1] + [2] * TRIES
+    assert 'refused' in text and '10.5281/zenodo.2' in text and '1 of 3 records' in text
+
+
+def test_a_refusal_that_ends_within_the_attempts_passes(check):
+    """A record that is served on the second attempt counts as read, and the reads go on."""
+    outcome, _, reads = check([ACCEPTED], [REFUSED, ACCEPTED], [ACCEPTED])
+    assert outcome == 'passed'
+    assert reads == [1, 2, 2, 3]
+
+
+@pytest.mark.parametrize(
+    'defect',
+    [
+        _http_error(403, 'application/json'),
+        _http_error(403),
+        _http_error(404, 'text/html'),
+        _http_error(410, 'text/html'),
+        requests.ConnectionError('no route'),
+        ValueError('concept DOI'),
+    ],
+    ids=['403_json', '403_no_type', '404', '410', 'connection', 'concept_doi'],
+)
+def test_every_other_failed_read_fails_the_check(check, defect):
+    """Also after a refused first attempt; the other records are still read."""
+    for answers in ([defect], [REFUSED, defect]):
+        outcome, text, reads = check([ACCEPTED], answers, [ACCEPTED])
+        assert outcome == 'failed' and reads[-1] == 3
+        assert '10.5281/zenodo.2' in text
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [_http_error(403, 'application/json'), _http_error(404, 'text/html'), _http_error(410)],
+    ids=['403_json', '404', '410'],
+)
+def test_a_refusal_does_not_hide_a_fault_of_an_earlier_attempt(check, fault):
+    """A fault of the record is not tried again, so a later refusal cannot replace it."""
+    outcome, text, reads = check([ACCEPTED], [fault, REFUSED], [ACCEPTED])
+    assert outcome == 'failed' and '10.5281/zenodo.2' in text
+    assert reads == [1, 2, 3]
+
+
+@pytest.mark.parametrize('error', [requests.Timeout('slow'), _http_error(503)])
+def test_a_passing_error_before_a_refusal_skips(check, error):
+    """A timeout or a server error is tried again, so the refusal of the last attempt
+    decides."""
+    outcome, _, reads = check([ACCEPTED], [error, REFUSED], [ACCEPTED])
+    assert outcome == 'skipped'
+    assert reads == [1] + [2] * TRIES
+
+
+@pytest.mark.parametrize('defect', [OUTSIDE, _http_error(404)], ids=['outside', 'gone'])
+def test_a_refusal_does_not_hide_a_defect_found_before_it(check, defect):
+    """A faulty record fails the check, and a refusal of the next record ends the reads but
+    does not turn the failure into a skip."""
+    outcome, text, reads = check([defect], [REFUSED], [ACCEPTED])
+    assert outcome == 'failed' and '10.5281/zenodo.1' in text
+    assert 3 not in reads
+
+
+def test_a_record_outside_the_communities_fails(check):
+    """A record that only another community holds fails the check, and the text names it."""
+    outcome, text, reads = check([ACCEPTED], [ACCEPTED], [OUTSIDE])
+    assert outcome == 'failed' and '10.5281/zenodo.3' in text
+    assert reads == [1, 2, 3]
