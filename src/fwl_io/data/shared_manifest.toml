@@ -434,18 +434,21 @@ required_by = ["zalmoxis"]
 [interior.eos.paleos_iron]
 name = "PALEOS iron equation of state"
 zenodo = "10.5281/zenodo.24929219"
+dataverse = "10.34894/JYMGMM"
 files = ["paleos_iron_eos_table_pt.dat"]
 required_by = ["zalmoxis"]
 
 [interior.eos.paleos_mgsio3_unified]
 name = "PALEOS MgSiO3 unified equation of state"
 zenodo = "10.5281/zenodo.24929219"
+dataverse = "10.34894/JYMGMM"
 files = ["paleos_mgsio3_eos_table_pt.dat"]
 required_by = ["zalmoxis"]
 
 [interior.eos.paleos_h2o]
 name = "PALEOS water equation of state"
 zenodo = "10.5281/zenodo.24929219"
+dataverse = "10.34894/JYMGMM"
 files = ["paleos_water_eos_table_pt.dat"]
 required_by = ["zalmoxis"]
 

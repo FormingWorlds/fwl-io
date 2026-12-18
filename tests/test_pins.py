@@ -609,13 +609,9 @@ def test_spectral_file_entries_match_their_key():
             assert {f'{stem}.sf', f'{stem}.sf_k'} <= names
 
 
-# The PALEOS v2 records have no DataverseNL mirror yet. Remove a key once its mirror is pinned.
-_MIRROR_PENDING = {
-    'interior.eos.paleos_h2o',
-    'interior.eos.paleos_iron',
-    'interior.eos.paleos_mgsio3',
-    'interior.eos.paleos_mgsio3_unified',
-}
+# The PALEOS v2 solid and liquid record has no DataverseNL mirror yet. Remove the key once
+# its mirror is pinned.
+_MIRROR_PENDING = {'interior.eos.paleos_mgsio3'}
 
 
 def test_every_dataset_of_the_shared_manifest_has_a_mirror():
