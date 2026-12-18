@@ -15,16 +15,12 @@ TRIES = 4
 
 
 def _http_error(status, content_type=None):
-    """The error that ``raise_for_status`` raises for this status and content type."""
+    """An HTTP error with this status and content type."""
     response = requests.Response()
     response.status_code = status
     if content_type is not None:
         response.headers['Content-Type'] = content_type
-    try:
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        return exc
-    raise AssertionError(f'HTTP {status} is no error')
+    return requests.HTTPError(f'HTTP {status}', response=response)
 
 
 REFUSED = _http_error(403, 'text/html; charset=utf-8')
@@ -32,7 +28,7 @@ REFUSED = _http_error(403, 'text/html; charset=utf-8')
 
 @pytest.fixture
 def check(monkeypatch):
-    """Run the live check on 3 records with the given answers per record (the last one
+    """Run the live check on records with the given answers per record (the last one
     repeats); return the outcome ('passed', 'skipped', 'failed'), its text and the reads."""
 
     def run(*answers):
@@ -61,8 +57,9 @@ def check(monkeypatch):
     return run
 
 
-def test_accepted_records_pass(check):
-    assert check([ACCEPTED], [ACCEPTED], [ACCEPTED]) == ('passed', '', [1, 2, 3])
+@pytest.mark.parametrize('count', [1, 3])
+def test_accepted_records_pass(check, count):
+    assert check(*[[ACCEPTED]] * count) == ('passed', '', list(range(1, count + 1)))
 
 
 @pytest.mark.parametrize('content_type', ['text/html; charset=utf-8', 'Text/HTML'])
@@ -98,6 +95,24 @@ def test_every_other_failed_read_fails_the_check(check, defect):
         outcome, text, reads = check([ACCEPTED], answers, [ACCEPTED])
         assert outcome == 'failed' and reads[-1] == 3
         assert '10.5281/zenodo.2' in text
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [_http_error(403, 'application/json'), _http_error(404, 'text/html'), _http_error(410)],
+    ids=['403_json', '404', '410'],
+)
+def test_a_refusal_does_not_hide_a_fault_of_an_earlier_attempt(check, fault):
+    """A fault of the record is not tried again, so a later refusal cannot replace it."""
+    outcome, text, reads = check([ACCEPTED], [fault, REFUSED], [ACCEPTED])
+    assert outcome == 'failed' and '10.5281/zenodo.2' in text
+    assert reads == [1, 2, 3]
+
+
+@pytest.mark.parametrize('error', [requests.Timeout('slow'), _http_error(503)])
+def test_a_passing_error_before_a_refusal_skips(check, error):
+    outcome, _, reads = check([ACCEPTED], [error, REFUSED], [ACCEPTED])
+    assert (outcome, reads) == ('skipped', [1] + [2] * TRIES)
 
 
 @pytest.mark.parametrize('defect', [OUTSIDE, _http_error(404)], ids=['outside', 'gone'])
