@@ -592,6 +592,23 @@ def test_shared_manifest_datasets_sharing_a_record_load_apart():
     assert by_key['interior.eos.chabrier_2021_hhe'].extract == 'tar'
 
 
+def test_the_paleos_two_phase_dataset_reads_only_its_four_pt_tables():
+    """The files list keeps a full fetch of the two-phase record to the four MgSiO3 P-T tables.
+
+    The record holds 18 files, about 10 GB. Without the list, a sync would register all of them.
+    """
+    by_key = {ds.key: ds for ds in load_manifest(shared_manifest_path())}
+    ds = by_key['interior.eos.paleos_mgsio3']
+    expected = {
+        f'paleos_mgsio3_tables_pt_proteus_{phase}{res}.dat'
+        for phase in ('solid', 'liquid')
+        for res in ('', '_highres')
+    }
+    assert set(ds.files) == expected
+    assert set(ds.registry()) == expected
+    assert not any('_ps_' in name or 'iron' in name for name in ds.registry())
+
+
 def test_legacy_layout_keys_are_declared_or_owned_by_other_manifests():
     """Every legacy-layout key names a shared dataset or one a model manifest declares."""
     from fwl_io.relocate import _legacy_locations
