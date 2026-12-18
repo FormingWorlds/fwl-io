@@ -38,16 +38,6 @@ def test_committed_registries_match_live_zenodo_records():
         )
 
 
-def _record(doi, tries=4):
-    """Read a Zenodo record; a failed read is tried again, since one timeout is common."""
-    for _ in range(tries - 1):
-        try:
-            return fetch_zenodo_record(doi)
-        except requests.RequestException:
-            time.sleep(15)
-    return fetch_zenodo_record(doi)
-
-
 def _client_refused(exc):
     """Whether Zenodo refused the client: a 403 with an HTML page. The API answers for a
     restricted record with JSON, so any other 403 is a fault of the record."""
@@ -55,6 +45,20 @@ def _client_refused(exc):
     if response is None or response.status_code != 403:
         return False
     return 'html' in response.headers.get('Content-Type', '').lower()
+
+
+def _record(doi, tries=4):
+    """Read a Zenodo record; a failed read is tried again, since one timeout is common. A
+    restricted, missing or withdrawn record is not."""
+    for _ in range(tries - 1):
+        try:
+            return fetch_zenodo_record(doi)
+        except requests.RequestException as exc:
+            status = getattr(exc.response, 'status_code', None)
+            if status in (403, 404, 410) and not _client_refused(exc):
+                raise
+            time.sleep(15)
+    return fetch_zenodo_record(doi)
 
 
 def test_shared_manifest_records_are_in_a_zenodo_community():
