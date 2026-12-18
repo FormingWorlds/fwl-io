@@ -7,7 +7,7 @@ import test_live as live
 
 from fwl_io.sync import ZENODO_COMMUNITIES
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.timeout(30)]
 
 ACCEPTED = {'metadata': {'communities': [{'id': ZENODO_COMMUNITIES[0]}]}}
 OUTSIDE = {'metadata': {'communities': [{'id': 'another'}]}}
@@ -59,7 +59,11 @@ def check(monkeypatch):
 
 @pytest.mark.parametrize('count', [1, 3])
 def test_accepted_records_pass(check, count):
-    assert check(*[[ACCEPTED]] * count) == ('passed', '', list(range(1, count + 1)))
+    """Records of a framework community pass, also a manifest with one record, and each is
+    read once."""
+    outcome, text, reads = check(*[[ACCEPTED]] * count)
+    assert (outcome, text) == ('passed', '')
+    assert reads == list(range(1, count + 1))
 
 
 @pytest.mark.parametrize('content_type', ['text/html; charset=utf-8', 'Text/HTML'])
@@ -73,8 +77,10 @@ def test_a_refused_client_skips_and_stops_the_reads(check, content_type):
 
 
 def test_a_refusal_that_ends_within_the_attempts_passes(check):
+    """A record that is served on the second attempt counts as read, and the reads go on."""
     outcome, _, reads = check([ACCEPTED], [REFUSED, ACCEPTED], [ACCEPTED])
-    assert (outcome, reads) == ('passed', [1, 2, 2, 3])
+    assert outcome == 'passed'
+    assert reads == [1, 2, 2, 3]
 
 
 @pytest.mark.parametrize(
@@ -111,17 +117,24 @@ def test_a_refusal_does_not_hide_a_fault_of_an_earlier_attempt(check, fault):
 
 @pytest.mark.parametrize('error', [requests.Timeout('slow'), _http_error(503)])
 def test_a_passing_error_before_a_refusal_skips(check, error):
+    """A timeout or a server error is tried again, so the refusal of the last attempt
+    decides."""
     outcome, _, reads = check([ACCEPTED], [error, REFUSED], [ACCEPTED])
-    assert (outcome, reads) == ('skipped', [1] + [2] * TRIES)
+    assert outcome == 'skipped'
+    assert reads == [1] + [2] * TRIES
 
 
 @pytest.mark.parametrize('defect', [OUTSIDE, _http_error(404)], ids=['outside', 'gone'])
 def test_a_refusal_does_not_hide_a_defect_found_before_it(check, defect):
+    """A faulty record fails the check, and a refusal of the next record ends the reads but
+    does not turn the failure into a skip."""
     outcome, text, reads = check([defect], [REFUSED], [ACCEPTED])
     assert outcome == 'failed' and '10.5281/zenodo.1' in text
     assert 3 not in reads
 
 
 def test_a_record_outside_the_communities_fails(check):
+    """A record that only another community holds fails the check, and the text names it."""
     outcome, text, reads = check([ACCEPTED], [ACCEPTED], [OUTSIDE])
-    assert outcome == 'failed' and '10.5281/zenodo.3' in text and reads == [1, 2, 3]
+    assert outcome == 'failed' and '10.5281/zenodo.3' in text
+    assert reads == [1, 2, 3]
