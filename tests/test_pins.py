@@ -609,17 +609,10 @@ def test_spectral_file_entries_match_their_key():
             assert {f'{stem}.sf', f'{stem}.sf_k'} <= names
 
 
-# The PALEOS v2 solid and liquid record has no DataverseNL mirror yet. Remove the key once
-# its mirror is pinned.
-_MIRROR_PENDING = {'interior.eos.paleos_mgsio3'}
-
-
 def test_every_dataset_of_the_shared_manifest_has_a_mirror():
-    """Each shared dataset pins a DataverseNL mirror, but a pending one pins none yet."""
+    """Every shared dataset names a DataverseNL mirror, the PHOENIX spectra included."""
     datasets = {ds.key: ds.dataverse for ds in load_manifest(shared_manifest_path())}
-    assert [key for key, pin in datasets.items() if not pin and key not in _MIRROR_PENDING] == []
-    assert _MIRROR_PENDING <= datasets.keys()
-    assert sorted(key for key in _MIRROR_PENDING if datasets[key]) == []
+    assert [key for key, pin in datasets.items() if not pin] == []
     assert datasets['star.spectra.phoenix'] == '10.34894/YSN9JJ'
 
 

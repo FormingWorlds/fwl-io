@@ -423,6 +423,7 @@ required_by = ["zalmoxis"]
 [interior.eos.paleos_mgsio3]
 name = "PALEOS MgSiO3 two-phase equation of state"
 zenodo = "10.5281/zenodo.25242964"
+dataverse = "10.34894/2LZV5W"
 files = [
     "paleos_mgsio3_tables_pt_proteus_solid.dat",
     "paleos_mgsio3_tables_pt_proteus_liquid.dat",
