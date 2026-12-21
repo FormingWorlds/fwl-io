@@ -495,12 +495,12 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
     assert len(lines) == 4
 
 
-def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys):
+def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys, waits):
     """The deadline includes the current pin and excludes unpinned datasets."""
     client = FakeClient()
     datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
     datasets.append(_dataset(tmp_path, 'loose', pin=None))
-    _patch(monkeypatch, datasets, client=client)
+    _patch(monkeypatch, datasets, client=client, errors={'other': _UNREAD})
     release = Event()
     workers = []
     sizes = Mock(return_value=_sizes(SOURCE))
@@ -510,6 +510,8 @@ def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys):
         """Block the second request until the command exits."""
         workers.append(current_thread())
         if len(workers) == 1:
+            raise _cert_dataverse_error()
+        if len(workers) == 2:
             return FakeClient(files=[_file('a.dat', 'MD5', 'a' * 32, 10)]).body
         release.wait(3)
         return client.body
@@ -517,14 +519,19 @@ def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(client, '_request', request)
     try:
         assert main(['check-mirrors', '--timeout', '1']) == 124
-        assert len(workers) == 2 and workers[-1].is_alive()
+        assert len(workers) == 3 and workers[-1].is_alive()
     finally:
         release.set()
     workers[-1].join(2)
-    assert not workers[-1].is_alive()
+    assert len(workers) == 3 and not workers[-1].is_alive()
+    assert waits == [30]
     sizes.assert_not_called()
     out = capsys.readouterr()
-    assert out.out.splitlines() == ['PASS a', 'UNCHECKED b', 'UNCHECKED c']
+    lines = out.out.splitlines()
+    assert lines[:3] == ['PASS a', 'UNCHECKED b', 'UNCHECKED c']
+    assert 'FAIL other: MANIFEST FAILED TO LOAD, x' in lines
+    assert 'WARNING a: doi:10.34894/ABCDEF: certificate error, recovered after 2 attempts' in lines
+    assert 'unpinned loose' in lines
     assert '1 s' in out.err
 
 
