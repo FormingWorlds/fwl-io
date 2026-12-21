@@ -143,28 +143,37 @@ def test_a_record_outside_the_communities_fails(check):
     assert reads == [1, 2, 3]
 
 
+REGISTRY = {'a.dat': 'md5:' + 'a' * 32}
+RECORD = {**REGISTRY, 'b.dat': 'md5:' + 'b' * 32}
+
+
 @pytest.mark.parametrize(
     'answers, outcome, attempts',
     [
-        ([requests.ReadTimeout(), {}], nullcontext(), 2),
+        ([requests.ReadTimeout(), RECORD], nullcontext(), 2),
         ([requests.ReadTimeout()] * TRIES, pytest.raises(requests.ReadTimeout), TRIES),
         ([_http_error(404)], pytest.raises(requests.HTTPError), 1),
         ([_http_error(410)], pytest.raises(requests.HTTPError), 1),
         ([_http_error(403, 'application/json')], pytest.raises(requests.HTTPError), 1),
         ([REFUSED] * TRIES, pytest.raises(pytest.skip.Exception, match='refused'), TRIES),
-        ([{'extra': 'md5:bad'}], pytest.raises(AssertionError, match='drifted'), 1),
+        ([{'a.dat': 'md5:' + 'c' * 32}], pytest.raises(AssertionError, match='drifted'), 1),
     ],
     ids=['recover', 'timeout', 'missing', 'withdrawn', 'restricted', 'refused', 'drift'],
 )
 def test_registry_reads(monkeypatch, answers, outcome, attempts):
     """Retry a timeout, stop on a record fault and reuse a successful read."""
-    pin = SimpleNamespace(zenodo='10.5281/zenodo.1', files=None, key='a', registry=dict)
-    fetch = Mock(side_effect=answers)
+    first, second = [
+        SimpleNamespace(
+            zenodo=f'10.5281/zenodo.{i}', files=['a.dat'], key=str(i), registry=lambda: REGISTRY
+        )
+        for i in (1, 2)
+    ]
+    fetch = Mock(side_effect=[RECORD, *answers])
     sleep = Mock()
-    monkeypatch.setattr(live, 'load_manifest', lambda path: [pin, pin])
+    monkeypatch.setattr(live, 'load_manifest', lambda path: [first, second, first])
     monkeypatch.setattr(live, 'fetch_zenodo_registry', fetch)
     monkeypatch.setattr(live.time, 'sleep', sleep)
     with outcome:
         live.test_committed_registries_match_live_zenodo_records()
-    assert fetch.call_args_list == [call(pin.zenodo)] * attempts
+    assert fetch.call_args_list == [call(first.zenodo)] + [call(second.zenodo)] * attempts
     assert sleep.call_args_list == [call(15)] * (attempts - 1)
