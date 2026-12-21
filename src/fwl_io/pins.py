@@ -323,7 +323,7 @@ def check_mirrors(
     dataverse_url: str | None = None,
     datasets: list[Dataset] | None = None,
     *,
-    progress: Callable[[str, str], None] | None = None,
+    progress: Callable[[str, str, str | None], None] | None = None,
 ) -> MirrorReport:
     """Check every pinned dataset against its mirror and list the unpinned ones.
 
@@ -336,7 +336,7 @@ def check_mirrors(
         Datasets to check; defaults to those of every installed manifest, and a manifest
         left out of discovery is reported in ``manifest_errors``.
     progress : callable, optional
-        Receives the dataset key and its verdict as each pin completes.
+        Receives the dataset key, verdict and any warning as each pin completes.
 
     Returns
     -------
@@ -401,5 +401,5 @@ def check_mirrors(
         elif ds.key not in report.unreachable:
             report.passed.append(ds.key)
         if progress is not None:
-            progress(ds.key, report._verdict(ds.key))
+            progress(ds.key, report._verdict(ds.key), report.warnings.get(ds.key))
     return report

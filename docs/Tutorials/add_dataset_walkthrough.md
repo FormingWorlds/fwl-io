@@ -283,7 +283,7 @@ pins served by their mirror: <N>, wrong: 0, not checked (could not be read): 0, 
 
 `<N>` is the number of pinned datasets of the shared manifest plus 1, for the demo dataset.
 
-If the command reaches its time limit (30 minutes by default), it lists the pins without a result as `UNCHECKED` and exits 124. If the demo dataset is `UNREACHABLE` or `UNCHECKED`, try again later. The [CLI reference](../Reference/cli.md#fwl-io-check-mirrors) lists every line and exit code of the command.
+If the command reaches its time limit (30 minutes by default), it lists the pins without a result as `UNCHECKED` and exits 124. If the demo dataset is `UNREACHABLE` or `UNCHECKED`, try again later. Exit 3 can mean that another dataset was unreachable even though the demo pin passed. The [CLI reference](../Reference/cli.md#fwl-io-check-mirrors) lists every line and exit code of the command.
 
 ## 10. Open the pull request
 

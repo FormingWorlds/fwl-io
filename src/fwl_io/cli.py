@@ -366,20 +366,23 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
     from concurrent.futures import Future
     from threading import Lock, Thread
 
-    from fwl_io.pins import _deadline, _installed_datasets, check_mirrors
+    from fwl_io.pins import _deadline, _installed_datasets, check_mirrors, manifest_lines
 
     end = time.monotonic() + args.timeout
     result = Future()
     pending = {}
+    details = []
     lock = Lock()
 
-    def show(key, verdict):
+    def show(key, verdict, warning):
         """Flush the verdict before the next request."""
         with lock:
             if time.monotonic() >= end:
                 raise TimeoutError
             print(' '.join(verdict.splitlines()), flush=True)
             del pending[key]
+            if warning:
+                details.append(f'WARNING {key}: {warning}')
 
     def check():
         """Keep a stalled connection from holding the command open."""
@@ -388,6 +391,8 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
             datasets, errors = _installed_datasets()
             with lock:
                 pending.update(dict.fromkeys(ds.key for ds in datasets if ds.dataverse))
+                details.extend(manifest_lines(errors))
+                details.extend(f'unpinned {ds.key}' for ds in datasets if not ds.dataverse)
             report = check_mirrors(args.dataverse_url, datasets, progress=show)
             report.manifest_errors.update(errors)
             result.set_result(report)
@@ -404,6 +409,8 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
         with lock:
             for key in pending:
                 print(f'UNCHECKED {key}')
+            for line in details:
+                print(line)
         return 124
     print(report.summary(include_pins=False))
     return report.exit_code
