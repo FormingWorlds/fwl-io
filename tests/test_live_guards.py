@@ -15,6 +15,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.timeout(30)]
 ACCEPTED = {'metadata': {'communities': [{'id': ZENODO_COMMUNITIES[0]}]}}
 OUTSIDE = {'metadata': {'communities': [{'id': 'another'}]}}
 TRIES = 4
+REGISTRY = {'c.dat': 'md5:' + 'c' * 32}
 
 
 def _http_error(status, content_type=None):
@@ -143,37 +144,38 @@ def test_a_record_outside_the_communities_fails(check):
     assert reads == [1, 2, 3]
 
 
-REGISTRY = {'a.dat': 'md5:' + 'a' * 32}
-RECORD = {**REGISTRY, 'b.dat': 'md5:' + 'b' * 32}
-
-
 @pytest.mark.parametrize(
     'answers, outcome, attempts',
     [
-        ([requests.ReadTimeout(), RECORD], nullcontext(), 2),
+        ([requests.ReadTimeout(), REGISTRY.copy()], nullcontext(), 2),
         ([requests.ReadTimeout()] * TRIES, pytest.raises(requests.ReadTimeout), TRIES),
         ([_http_error(404)], pytest.raises(requests.HTTPError), 1),
         ([_http_error(410)], pytest.raises(requests.HTTPError), 1),
         ([_http_error(403, 'application/json')], pytest.raises(requests.HTTPError), 1),
         ([REFUSED] * TRIES, pytest.raises(pytest.skip.Exception, match='refused'), TRIES),
-        ([{'a.dat': 'md5:' + 'c' * 32}], pytest.raises(AssertionError, match='drifted'), 1),
+        ([{'c.dat': 'md5:' + 'd' * 32}], pytest.raises(AssertionError, match='drifted'), 1),
     ],
     ids=['recover', 'timeout', 'missing', 'withdrawn', 'restricted', 'refused', 'drift'],
 )
 def test_registry_reads(monkeypatch, answers, outcome, attempts):
     """Retry a timeout, stop on a record fault and reuse a successful read."""
-    first, second = [
-        SimpleNamespace(
-            zenodo=f'10.5281/zenodo.{i}', files=['a.dat'], key=str(i), registry=lambda: REGISTRY
+    record = {'a.dat': 'md5:' + 'a' * 32, 'b.dat': 'md5:' + 'b' * 32}
+    first, second = '10.5281/zenodo.1', '10.5281/zenodo.2'
+
+    def subset(name):
+        """Select one file from the first record."""
+        return SimpleNamespace(
+            zenodo=first, key=name, files=(name,), registry=lambda: {name: record[name]}
         )
-        for i in (1, 2)
-    ]
-    fetch = Mock(side_effect=[RECORD, *answers])
+
+    whole = SimpleNamespace(zenodo=second, key='c', files=None, registry=REGISTRY.copy)
+    pins = [subset('a.dat'), whole, subset('b.dat')]
+    fetch = Mock(side_effect=[record.copy(), *answers])
     sleep = Mock()
-    monkeypatch.setattr(live, 'load_manifest', lambda path: [first, second, first])
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
     monkeypatch.setattr(live, 'fetch_zenodo_registry', fetch)
     monkeypatch.setattr(live.time, 'sleep', sleep)
     with outcome:
         live.test_committed_registries_match_live_zenodo_records()
-    assert fetch.call_args_list == [call(first.zenodo)] + [call(second.zenodo)] * attempts
+    assert fetch.call_args_list == [call(first)] + [call(second)] * attempts
     assert sleep.call_args_list == [call(15)] * (attempts - 1)
