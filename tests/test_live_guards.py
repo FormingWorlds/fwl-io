@@ -1,5 +1,8 @@
-"""Which answers of Zenodo skip the live community check of ``test_live``, and which fail it.
-The record reads are replaced by stubs, so nothing here reaches the network."""
+"""Check both live Zenodo tests offline with prescribed replies."""
+
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 import requests
@@ -138,3 +141,30 @@ def test_a_record_outside_the_communities_fails(check):
     outcome, text, reads = check([ACCEPTED], [ACCEPTED], [OUTSIDE])
     assert outcome == 'failed' and '10.5281/zenodo.3' in text
     assert reads == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    'answers, outcome, attempts',
+    [
+        ([requests.ReadTimeout(), {}], nullcontext(), 2),
+        ([requests.ReadTimeout()] * TRIES, pytest.raises(requests.ReadTimeout), TRIES),
+        ([_http_error(404)], pytest.raises(requests.HTTPError), 1),
+        ([_http_error(410)], pytest.raises(requests.HTTPError), 1),
+        ([_http_error(403, 'application/json')], pytest.raises(requests.HTTPError), 1),
+        ([REFUSED] * TRIES, pytest.raises(pytest.skip.Exception, match='refused'), TRIES),
+        ([{'extra': 'md5:bad'}], pytest.raises(AssertionError, match='drifted'), 1),
+    ],
+    ids=['recover', 'timeout', 'missing', 'withdrawn', 'restricted', 'refused', 'drift'],
+)
+def test_registry_reads(monkeypatch, answers, outcome, attempts):
+    """Retry a timeout, stop on a record fault and reuse a successful read."""
+    pin = SimpleNamespace(zenodo='10.5281/zenodo.1', files=None, key='a', registry=dict)
+    fetch = Mock(side_effect=answers)
+    sleep = Mock()
+    monkeypatch.setattr(live, 'load_manifest', lambda path: [pin, pin])
+    monkeypatch.setattr(live, 'fetch_zenodo_registry', fetch)
+    monkeypatch.setattr(live.time, 'sleep', sleep)
+    with outcome:
+        live.test_committed_registries_match_live_zenodo_records()
+    assert fetch.call_args_list == [call(pin.zenodo)] * attempts
+    assert sleep.call_args_list == [call(15)] * (attempts - 1)
