@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import json
 import re
+import signal
 import ssl
+import time
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -466,6 +468,70 @@ def test_check_mirrors_sorts_every_dataset(tmp_path, monkeypatch):
         'datasets without a pin: 1, manifests left out: 2',
         'unpinned group.loose',
     ]
+
+
+def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
+    """The next request sees the flushed verdict, including an unreachable pin."""
+    client = FakeClient()
+    datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
+    _patch(monkeypatch, datasets, client=client)
+    output = Mock()
+    monkeypatch.setattr('sys.stdout', output)
+    flushed = []
+    timer = Mock(wraps=signal.setitimer)
+    monkeypatch.setattr(signal, 'setitimer', timer)
+
+    def request(*args, **kwargs):
+        """Count flushes at the start of each request."""
+        flushed.append(output.flush.call_count)
+        if len(flushed) == 1:
+            raise DataverseRetryableError('504')
+        return client.body
+
+    monkeypatch.setattr(client, '_request', request)
+    assert main(['check-mirrors']) == 3
+    assert flushed == [0, 1, 2]
+    assert timer.call_args_list[0].args == (signal.ITIMER_REAL, 1800)
+    lines = ''.join(c.args[0] for c in output.write.call_args_list).splitlines()
+    assert lines[0].startswith('UNREACHABLE a:')
+    assert lines[1:3] == ['PASS b', 'PASS c']
+    assert len(lines) == 4
+
+
+def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys):
+    """The deadline includes the current pin and excludes unpinned datasets."""
+    client = FakeClient()
+    datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
+    datasets.append(_dataset(tmp_path, 'loose', pin=None))
+    _patch(monkeypatch, datasets, client=client)
+    asked = []
+
+    def request(*args, **kwargs):
+        """Expire the command timer in the second request."""
+        asked.append(kwargs['params'])
+        if len(asked) == 2:
+            time.sleep(2)
+        return client.body
+
+    monkeypatch.setattr(client, '_request', request)
+    handler = signal.getsignal(signal.SIGALRM)
+    assert main(['check-mirrors', '--timeout', '1']) == 124
+    assert signal.getsignal(signal.SIGALRM) == handler
+    assert len(asked) == 2
+    out = capsys.readouterr()
+    assert out.out.splitlines() == ['PASS a', 'UNCHECKED b', 'UNCHECKED c']
+    assert '1 s' in out.err
+
+
+@pytest.mark.parametrize('value', ['0', '-1', 'nan', 'inf'])
+def test_check_mirrors_rejects_an_invalid_limit(value, monkeypatch, capsys):
+    """An invalid limit must not start discovery."""
+    discover = Mock()
+    monkeypatch.setattr(pins, '_discover_all', discover)
+    with pytest.raises(SystemExit) as exc:
+        main(['check-mirrors', '--timeout', value])
+    assert exc.value.code == 2 and '--timeout' in capsys.readouterr().err
+    discover.assert_not_called()
 
 
 def test_an_unexpected_error_fails_one_dataset_only(tmp_path, monkeypatch):
