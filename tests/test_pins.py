@@ -5,10 +5,9 @@ from __future__ import annotations
 import copy
 import json
 import re
-import signal
 import ssl
-import time
 from datetime import date
+from threading import Event, current_thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -478,20 +477,18 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
     output = Mock()
     monkeypatch.setattr('sys.stdout', output)
     flushed = []
-    timer = Mock(wraps=signal.setitimer)
-    monkeypatch.setattr(signal, 'setitimer', timer)
+    monkeypatch.setattr(pins.time, 'monotonic', lambda: 10)
 
     def request(*args, **kwargs):
         """Count flushes at the start of each request."""
-        flushed.append(output.flush.call_count)
+        flushed.append((output.flush.call_count, pins._deadline.get()))
         if len(flushed) == 1:
             raise DataverseRetryableError('504')
         return client.body
 
     monkeypatch.setattr(client, '_request', request)
     assert main(['check-mirrors']) == 3
-    assert flushed == [0, 1, 2]
-    assert timer.call_args_list[0].args == (signal.ITIMER_REAL, 1800)
+    assert flushed == [(0, 1810), (1, 1810), (2, 1810)]
     lines = ''.join(c.args[0] for c in output.write.call_args_list).splitlines()
     assert lines[0].startswith('UNREACHABLE a:')
     assert lines[1:3] == ['PASS b', 'PASS c']
@@ -504,26 +501,34 @@ def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys):
     datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
     datasets.append(_dataset(tmp_path, 'loose', pin=None))
     _patch(monkeypatch, datasets, client=client)
-    asked = []
+    release = Event()
+    workers = []
+    sizes = Mock(return_value=_sizes(SOURCE))
+    monkeypatch.setattr(pins, 'zenodo_sizes', sizes)
 
     def request(*args, **kwargs):
-        """Expire the command timer in the second request."""
-        asked.append(kwargs['params'])
-        if len(asked) == 2:
-            time.sleep(2)
+        """Block the second request until the command exits."""
+        workers.append(current_thread())
+        if len(workers) == 1:
+            return FakeClient(files=[_file('a.dat', 'MD5', 'a' * 32, 10)]).body
+        release.wait(3)
         return client.body
 
     monkeypatch.setattr(client, '_request', request)
-    handler = signal.getsignal(signal.SIGALRM)
-    assert main(['check-mirrors', '--timeout', '1']) == 124
-    assert signal.getsignal(signal.SIGALRM) == handler
-    assert len(asked) == 2
+    try:
+        assert main(['check-mirrors', '--timeout', '1']) == 124
+        assert len(workers) == 2 and workers[-1].is_alive()
+    finally:
+        release.set()
+    workers[-1].join(2)
+    assert not workers[-1].is_alive()
+    sizes.assert_not_called()
     out = capsys.readouterr()
     assert out.out.splitlines() == ['PASS a', 'UNCHECKED b', 'UNCHECKED c']
     assert '1 s' in out.err
 
 
-@pytest.mark.parametrize('value', ['0', '-1', 'nan', 'inf'])
+@pytest.mark.parametrize('value', ['0', '-1', 'nan', 'inf', '2147483648'])
 def test_check_mirrors_rejects_an_invalid_limit(value, monkeypatch, capsys):
     """An invalid limit must not start discovery."""
     discover = Mock()
@@ -904,12 +909,12 @@ def test_doi_org_is_tried_once_after_failing_every_certificate_attempt(
     assert 'not retried since doi.org failed' in report.warnings['g.B']
 
 
-def test_check_mirrors_reads_each_pin_from_its_server_by_default(monkeypatch, capsys):
+def test_check_mirrors_reads_each_pin_from_its_server_by_default(tmp_path, monkeypatch):
     """Without --dataverse-url the command lets each pin name its server."""
     called = []
-    monkeypatch.setattr(pins, 'check_mirrors', lambda url: called.append(url) or MirrorReport())
-    main(['check-mirrors'])
-    assert called == [None]
+    _patch(monkeypatch, [_dataset(tmp_path)], seen=called)
+    assert main(['check-mirrors']) == 0
+    assert called == [('https://dataverse.nl', '')]
 
 
 def test_a_certificate_failure_on_one_server_leaves_another_checked(tmp_path, monkeypatch, waits):

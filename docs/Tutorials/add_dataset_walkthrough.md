@@ -275,7 +275,7 @@ Check that the mirror serves the dataset:
 fwl-io check-mirrors
 ```
 
-The command reads every pin of every installed manifest from DataverseNL, and the file sizes from Zenodo. It takes 1 to 3 minutes, and about 10 minutes when Zenodo is slow. On a day with no failed read it prints one line of counts:
+The command reads every pin of every installed manifest from DataverseNL, and the file sizes from Zenodo. Look for `PASS demo.melting_curves`. The command ends with the counts when it completes all checks.
 
 ```text
 pins served by their mirror: <N>, wrong: 0, not checked (could not be read): 0, datasets without a pin: 0, manifests left out: 0
@@ -283,7 +283,7 @@ pins served by their mirror: <N>, wrong: 0, not checked (could not be read): 0, 
 
 `<N>` is the number of pinned datasets of the shared manifest plus 1, for the demo dataset.
 
-Look for the demo dataset, not at the counts. The pin of the demo dataset is served when all of these hold: no line that starts with `FAIL` or `UNREACHABLE` names `demo.melting_curves`, no line starts with `FAIL demo: MANIFEST`, and no line `unpinned demo.melting_curves` stands below the counts (such a line means that the `dataverse` line is missing). Lines for other datasets are not caused by this tutorial: an `UNREACHABLE` line means that a server did not answer for that dataset, and on a day when Zenodo is slow the shared manifest can have some; the command then exits 3, which says nothing about the demo dataset. When `demo.melting_curves` itself is `UNREACHABLE`, run the command again later. The [CLI reference](../Reference/cli.md#fwl-io-check-mirrors) lists every line and exit code of the command.
+If the command reaches its time limit (30 minutes by default), it lists the pins without a result as `UNCHECKED` and exits 124. If the demo dataset is `UNREACHABLE` or `UNCHECKED`, try again later. The [CLI reference](../Reference/cli.md#fwl-io-check-mirrors) lists every line and exit code of the command.
 
 ## 10. Open the pull request
 
@@ -295,7 +295,7 @@ Checklist for the pull request:
 - The registry file `<dataset key>.registry.txt` is committed beside the manifest, as `fwl-io sync` wrote it.
 - The package data of the package includes the manifest and the registry files (the `package-data` lines of step 3).
 - `fwl-io fetch <model>` and `fwl-io check <model>` pass on your machine.
-- The `dataverse` line is there when the mirror is published, and `fwl-io check-mirrors` prints no `FAIL`, `UNREACHABLE` or `unpinned` line for the dataset. A dataset without the line works, with Zenodo as its one source; the line can follow in a second pull request.
+- The `dataverse` line is there when the mirror is published, and `fwl-io check-mirrors` prints `PASS` for the dataset. A dataset without the line works, with Zenodo as its one source; the line can follow in a second pull request.
 - The model code reads the files from the directory that fwl-io returns, not from a fixed path.
 
 After the merge, the dataset reaches users with the next release of the package.
