@@ -149,6 +149,8 @@ def test_a_record_outside_the_communities_fails(check):
     [
         ([requests.ReadTimeout(), REGISTRY.copy()], nullcontext(), 2),
         ([requests.ReadTimeout()] * TRIES, pytest.raises(requests.ReadTimeout), TRIES),
+        ([_http_error(404, 'text/html')], pytest.raises(requests.HTTPError), 1),
+        ([_http_error(410, 'text/html')], pytest.raises(requests.HTTPError), 1),
         ([ValueError('concept DOI')], pytest.raises(ValueError, match='concept DOI'), 1),
         ([_http_error(403, 'application/json')], pytest.raises(requests.HTTPError), 1),
         ([REFUSED] * TRIES, pytest.raises(pytest.skip.Exception, match='refused'), TRIES),
@@ -164,7 +166,18 @@ def test_a_record_outside_the_communities_fails(check):
         ),
         ([{'c.dat': REGISTRY['c.dat']}], pytest.raises(AssertionError, match='drifted'), 1),
     ],
-    ids=['recover', 'timeout', 'concept_doi', 'restricted', 'refused', 'drift', 'added', 'lost'],
+    ids=[
+        'recover',
+        'timeout',
+        'missing',
+        'withdrawn',
+        'concept_doi',
+        'restricted',
+        'refused',
+        'drift',
+        'added',
+        'lost',
+    ],
 )
 def test_registry_reads(monkeypatch, answers, outcome, attempts):
     """Retry a timeout, stop on a record fault and reuse a successful read."""
