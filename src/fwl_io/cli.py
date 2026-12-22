@@ -403,13 +403,19 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
     except TimeoutError:
         if time.monotonic() < end:
             raise
-        print(f'check-mirrors timed out after {args.timeout} s', file=sys.stderr)
         with lock:
-            for key in pending:
-                print(f'UNCHECKED {key}')
-            for line in details:
-                print(line)
-        return 124
+            if pending:
+                print(f'check-mirrors timed out after {args.timeout} s', file=sys.stderr)
+                for key in pending:
+                    print(f'UNCHECKED {key}')
+                for line in details:
+                    print(line)
+                return 124
+        # Every pin has a verdict, so the worker sends no more requests.
+        report = result.result()
+    finally:
+        with lock:
+            end = 0  # Stops the output of a worker that outlives an interrupt.
     print(report.summary(include_pins=False))
     return report.exit_code
 
