@@ -397,8 +397,8 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
             result.set_exception(exc)
 
     end = time.monotonic() + args.timeout
-    Thread(target=check, daemon=True).start()
     try:
+        Thread(target=check, daemon=True).start()
         report = result.result(timeout=max(0, end - time.monotonic()))
     except TimeoutError:
         if time.monotonic() < end:
