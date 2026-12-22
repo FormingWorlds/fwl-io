@@ -8,6 +8,7 @@ import json
 import re
 import ssl
 import time
+from concurrent.futures import Future
 from datetime import date
 from threading import Event, Thread, current_thread
 from types import SimpleNamespace
@@ -566,7 +567,7 @@ def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys, waits):
 def test_check_mirrors_summarises_a_late_last_verdict(tmp_path, monkeypatch, capsys):
     """With a verdict for every pin the summary and the exit code of the FAIL stand."""
     datasets = [_dataset(tmp_path, 'a'), _dataset(tmp_path, 'b', files={'b.dat': MD5_B})]
-    _patch(monkeypatch, datasets)
+    _patch(monkeypatch, [*datasets, _dataset(tmp_path, 'loose', pin=None)])
 
     class SlowStream(io.StringIO):
         """Hold the last verdict in its flush until the limit has passed."""
@@ -591,7 +592,30 @@ def test_check_mirrors_summarises_a_late_last_verdict(tmp_path, monkeypatch, cap
     lines = output.getvalue().splitlines()
     assert lines[0] == 'PASS a' and lines[1].startswith('FAIL b: ')
     assert lines[2].startswith('pins served by their mirror: 1, wrong: 1,')
-    assert len(lines) == 3
+    assert lines[3:] == ['unpinned loose']
+
+
+def test_check_mirrors_times_out_when_the_worker_meets_the_limit(tmp_path, monkeypatch, capsys):
+    """An error that the worker raises at the limit is a timeout of the command."""
+    _patch(monkeypatch, [_dataset(tmp_path, 'a')])
+
+    def expire(*args, **kwargs):
+        """Stop at the limit as a read does."""
+        while time.monotonic() < pins._deadline.get():
+            time.sleep(0.05)
+        raise TimeoutError
+
+    class LateWait(Future):
+        """Let the error of the worker reach the main thread before its own wait ends."""
+
+        def result(self, timeout=None):
+            """Return the outcome of the worker."""
+            return super().result(timeout + 2)
+
+    monkeypatch.setattr(pins, 'check_mirrors', expire)
+    monkeypatch.setattr('concurrent.futures.Future', LateWait)
+    assert main(['check-mirrors', '--timeout', '1']) == 124
+    assert capsys.readouterr().out == 'UNCHECKED a\n'
 
 
 @pytest.mark.parametrize('error', [OSError, TimeoutError])
