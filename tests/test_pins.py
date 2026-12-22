@@ -477,7 +477,15 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
     output = Mock()
     monkeypatch.setattr('sys.stdout', output)
     flushed = []
-    monkeypatch.setattr(pins.time, 'monotonic', lambda: 10)
+    discovery_threads = []
+
+    def discover():
+        """Simulate ten seconds of manifest loading before the pin checks."""
+        discovery_threads.append(current_thread())
+        return _Discovery({'m': datasets}, {})
+
+    monkeypatch.setattr(pins, '_discover_all', discover)
+    monkeypatch.setattr(pins.time, 'monotonic', lambda: 10 if discovery_threads else 0)
 
     def request(*args, **kwargs):
         """Count flushes at the start of each request."""
@@ -488,6 +496,7 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
 
     monkeypatch.setattr(client, '_request', request)
     assert main(['check-mirrors']) == 3
+    assert discovery_threads == [current_thread()]
     assert flushed == [(0, 1810), (1, 1810), (2, 1810)]
     lines = ''.join(c.args[0] for c in output.write.call_args_list).splitlines()
     assert lines[0].startswith('UNREACHABLE a:')
@@ -527,11 +536,14 @@ def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys, waits):
     assert waits == [30]
     sizes.assert_not_called()
     out = capsys.readouterr()
-    lines = out.out.splitlines()
-    assert lines[:3] == ['PASS a', 'UNCHECKED b', 'UNCHECKED c']
-    assert 'FAIL other: MANIFEST FAILED TO LOAD, x' in lines
-    assert 'WARNING a: doi:10.34894/ABCDEF: certificate error, recovered after 2 attempts' in lines
-    assert 'unpinned loose' in lines
+    assert out.out.splitlines() == [
+        'PASS a',
+        'UNCHECKED b',
+        'UNCHECKED c',
+        'FAIL other: MANIFEST FAILED TO LOAD, x',
+        'unpinned loose',
+        'WARNING a: doi:10.34894/ABCDEF: certificate error, recovered after 2 attempts',
+    ]
     assert '1 s' in out.err
 
 
