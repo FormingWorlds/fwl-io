@@ -414,8 +414,7 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
         # Every pin has a verdict, so the worker sends no more requests.
         report = result.result()
     finally:
-        with lock:
-            end = 0  # Stops the output of a worker that outlives an interrupt.
+        end = 0  # A worker that outlives an interrupt prints no further verdict.
     print(report.summary(include_pins=False))
     return report.exit_code
 
