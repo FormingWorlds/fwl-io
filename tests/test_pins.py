@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import re
 import ssl
@@ -474,7 +475,18 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
     client = FakeClient()
     datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
     _patch(monkeypatch, datasets, client=client)
-    output = Mock()
+
+    class VerdictStream(io.StringIO):
+        """Count each flush of the mirror results."""
+
+        flush_count = 0
+
+        def flush(self):
+            """Record a completed flush."""
+            super().flush()
+            self.flush_count += 1
+
+    output = VerdictStream()
     monkeypatch.setattr('sys.stdout', output)
     flushed = []
     discovery_threads = []
@@ -489,7 +501,7 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
 
     def request(*args, **kwargs):
         """Count flushes at the start of each request."""
-        flushed.append((output.flush.call_count, pins._deadline.get()))
+        flushed.append((output.flush_count, pins._deadline.get()))
         if len(flushed) == 1:
             raise DataverseRetryableError('504')
         return client.body
@@ -498,7 +510,8 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
     assert main(['check-mirrors']) == 3
     assert discovery_threads == [current_thread()]
     assert flushed == [(0, 1810), (1, 1810), (2, 1810)]
-    lines = ''.join(c.args[0] for c in output.write.call_args_list).splitlines()
+    assert output.flush_count == len(datasets)
+    lines = output.getvalue().splitlines()
     assert lines[0].startswith('UNREACHABLE a:')
     assert lines[1:3] == ['PASS b', 'PASS c']
     assert len(lines) == 4
