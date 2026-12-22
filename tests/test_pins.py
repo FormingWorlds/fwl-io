@@ -578,6 +578,13 @@ def test_check_mirrors_summarises_a_late_last_verdict(tmp_path, monkeypatch, cap
             if 'FAIL b' in self.getvalue():
                 time.sleep(1.5)
 
+    def slow_report(*args, check=pins.check_mirrors, **kwargs):
+        """Return the report some time after the last verdict."""
+        report = check(*args, **kwargs)
+        time.sleep(0.3)
+        return report
+
+    monkeypatch.setattr(pins, 'check_mirrors', slow_report)
     output = SlowStream()
     monkeypatch.setattr('sys.stdout', output)
     assert main(['check-mirrors', '--timeout', '1']) == 1
