@@ -1,5 +1,8 @@
-"""Which answers of Zenodo skip the live community check of ``test_live``, and which fail it.
-The record reads are replaced by stubs, so nothing here reaches the network."""
+"""Check both live Zenodo tests offline with prescribed replies."""
+
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 import requests
@@ -12,6 +15,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.timeout(30)]
 ACCEPTED = {'metadata': {'communities': [{'id': ZENODO_COMMUNITIES[0]}]}}
 OUTSIDE = {'metadata': {'communities': [{'id': 'another'}]}}
 TRIES = 4
+REGISTRY = {'c.dat': 'md5:' + 'c' * 32, 'd.dat': 'md5:' + 'd' * 32}
 
 
 def _http_error(status, content_type=None):
@@ -138,3 +142,65 @@ def test_a_record_outside_the_communities_fails(check):
     outcome, text, reads = check([ACCEPTED], [ACCEPTED], [OUTSIDE])
     assert outcome == 'failed' and '10.5281/zenodo.3' in text
     assert reads == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    'answers, outcome, attempts',
+    [
+        ([requests.ReadTimeout(), REGISTRY.copy()], nullcontext(), 2),
+        ([requests.ReadTimeout()] * TRIES, pytest.raises(requests.ReadTimeout), TRIES),
+        ([_http_error(404, 'text/html')], pytest.raises(requests.HTTPError), 1),
+        ([_http_error(410, 'text/html')], pytest.raises(requests.HTTPError), 1),
+        ([ValueError('concept DOI')], pytest.raises(ValueError, match='concept DOI'), 1),
+        ([_http_error(403, 'application/json')], pytest.raises(requests.HTTPError), 1),
+        ([REFUSED] * TRIES, pytest.raises(pytest.skip.Exception, match='refused'), TRIES),
+        (
+            [{**REGISTRY, 'c.dat': 'md5:' + 'f' * 32}],
+            pytest.raises(AssertionError, match='drifted'),
+            1,
+        ),
+        (
+            [{**REGISTRY, 'e.dat': 'md5:' + 'e' * 32}],
+            pytest.raises(AssertionError, match='drifted'),
+            1,
+        ),
+        ([{'c.dat': REGISTRY['c.dat']}], pytest.raises(AssertionError, match='drifted'), 1),
+    ],
+    ids=[
+        'recover',
+        'timeout',
+        'missing',
+        'withdrawn',
+        'concept_doi',
+        'restricted',
+        'refused',
+        'drift',
+        'added',
+        'lost',
+    ],
+)
+def test_registry_reads(monkeypatch, answers, outcome, attempts):
+    """Retry a timeout, stop on a record fault and reuse a successful read."""
+    record = {'a.dat': 'md5:' + 'a' * 32, 'b.dat': 'md5:' + 'b' * 32}
+    first, second = '10.5281/zenodo.1', '10.5281/zenodo.2'
+
+    def subset(name):
+        """Select one file from the first record."""
+        return SimpleNamespace(
+            zenodo=first, key=name, files=(name,), registry=lambda: {name: record[name]}
+        )
+
+    whole = SimpleNamespace(zenodo=second, key='c', files=None, registry=REGISTRY.copy)
+    pins = [subset('a.dat'), whole, subset('b.dat')]
+    fetch = Mock(side_effect=[record.copy(), *answers])
+    sleep = Mock()
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+    monkeypatch.setattr(live, 'fetch_zenodo_registry', fetch)
+    monkeypatch.setattr(live.time, 'sleep', sleep)
+    try:
+        with outcome:
+            live.test_committed_registries_match_live_zenodo_records()
+    except pytest.skip.Exception as exc:
+        pytest.fail(f'Unexpected registry skip: {exc}')
+    assert fetch.call_args_list == [call(first)] + [call(second)] * attempts
+    assert sleep.call_args_list == [call(15)] * (attempts - 1)

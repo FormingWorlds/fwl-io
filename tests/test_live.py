@@ -29,7 +29,12 @@ def test_committed_registries_match_live_zenodo_records():
     records = {}
     for ds in datasets:
         if ds.zenodo not in records:
-            records[ds.zenodo] = fetch_zenodo_registry(ds.zenodo)
+            try:
+                records[ds.zenodo] = _record(fetch_zenodo_registry, ds.zenodo)
+            except requests.RequestException as exc:
+                if _client_refused(exc):
+                    pytest.skip(f'Zenodo refused this client at {ds.zenodo} (HTML 403)')
+                raise
         live = records[ds.zenodo]
         if ds.files is not None:
             live = select_files(live, ds.files, source=ds.key)
@@ -47,18 +52,17 @@ def _client_refused(exc):
     return 'html' in response.headers.get('Content-Type', '').lower()
 
 
-def _record(doi, tries=4):
-    """Read a Zenodo record; a failed read is tried again, since one timeout is common. A
-    restricted, missing or withdrawn record is not."""
+def _record(fetch, doi, tries=4):
+    """Retry a Zenodo read unless the record is restricted, missing or withdrawn."""
     for _ in range(tries - 1):
         try:
-            return fetch_zenodo_record(doi)
+            return fetch(doi)
         except requests.RequestException as exc:
             status = getattr(exc.response, 'status_code', None)
             if status in (403, 404, 410) and not _client_refused(exc):
                 raise
             time.sleep(15)
-    return fetch_zenodo_record(doi)
+    return fetch(doi)
 
 
 def test_shared_manifest_records_are_in_a_zenodo_community():
@@ -70,7 +74,7 @@ def test_shared_manifest_records_are_in_a_zenodo_community():
     outside, unread, refused = [], [], None
     for count, doi in enumerate(records):
         try:
-            if not in_community(_record(doi)):
+            if not in_community(_record(fetch_zenodo_record, doi)):
                 outside.append(doi)
         except (requests.RequestException, ValueError, AttributeError) as exc:
             if _client_refused(exc):
