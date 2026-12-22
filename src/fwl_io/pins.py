@@ -8,6 +8,8 @@ pin whose server or Zenodo record cannot be read is reported apart from a pin th
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from urllib.parse import urlparse
@@ -27,6 +29,8 @@ from fwl_io.paths import require_online
 from fwl_io.sync import fetch_zenodo_record
 from fwl_io.transient import is_cert_failure, is_transient, is_transient_status
 
+# Only the command sets a deadline. An outstanding read must not start another request.
+_deadline = ContextVar('mirror_deadline', default=float('inf'))
 CERT_ATTEMPTS = 3
 CERT_WAIT_S = 30.0
 ZENODO_HOST = 'zenodo.org'
@@ -77,11 +81,20 @@ class MirrorReport:
             return 3 if self.passed else 4
         return 0
 
-    def summary(self) -> str:
+    def _verdict(self, key: str) -> str:
+        """Return the result for a completed pin."""
+        if key in self.failed:
+            return f'FAIL {key}: {self.failed[key]}'
+        if key in self.unreachable:
+            return f'UNREACHABLE {key}: {self.unreachable[key]}'
+        return f'PASS {key}'
+
+    def summary(self, *, include_pins: bool = True) -> str:
         """Return a line per problem, the counts, and the unpinned datasets."""
         lines = manifest_lines(self.manifest_errors)
-        lines += [f'FAIL {key}: {why}' for key, why in sorted(self.failed.items())]
-        lines += [f'UNREACHABLE {key}: {why}' for key, why in sorted(self.unreachable.items())]
+        if include_pins:
+            lines += [self._verdict(key) for key in sorted(self.failed)]
+            lines += [self._verdict(key) for key in sorted(self.unreachable)]
         lines += [f'WARNING {key}: {note}' for key, note in sorted(self.warnings.items())]
         lines.append(
             f'pins served by their mirror: {len(self.passed)}, wrong: {len(self.failed)}, '
@@ -110,6 +123,8 @@ def _read(call, what: str, notes: list[str] | None, host: str, cert_failed: set[
     """
     attempts = 1 if cert_failed is not None and host in cert_failed else CERT_ATTEMPTS
     for attempt in range(1, attempts + 1):
+        if time.monotonic() >= _deadline.get():
+            raise TimeoutError
         try:
             value = call()
         except Exception as exc:
@@ -298,8 +313,17 @@ def dataverse_server(doi: str) -> str:
     return f'{url.scheme}://{url.netloc.rpartition("@")[2]}'
 
 
+def _installed_datasets():
+    """Return all datasets to check and the errors of excluded manifests."""
+    discovery = _discover_all()
+    return [ds for group in discovery.found.values() for ds in group], discovery.errors
+
+
 def check_mirrors(
-    dataverse_url: str | None = None, datasets: list[Dataset] | None = None
+    dataverse_url: str | None = None,
+    datasets: list[Dataset] | None = None,
+    *,
+    progress: Callable[[str, str, str | None], None] | None = None,
 ) -> MirrorReport:
     """Check every pinned dataset against its mirror and list the unpinned ones.
 
@@ -311,6 +335,8 @@ def check_mirrors(
     datasets : list of Dataset, optional
         Datasets to check; defaults to those of every installed manifest, and a manifest
         left out of discovery is reported in ``manifest_errors``.
+    progress : callable, optional
+        Receives the dataset key, verdict and any warning as each pin completes.
 
     Returns
     -------
@@ -326,9 +352,7 @@ def check_mirrors(
     require_online('check-mirrors')
     report = MirrorReport()
     if datasets is None:
-        discovery = _discover_all()
-        datasets = [ds for group in discovery.found.values() for ds in group]
-        report.manifest_errors.update(discovery.errors)
+        datasets, report.manifest_errors = _installed_datasets()
     clients: dict[str, DataverseClient] = {}
     outcomes: dict[str, dict[str, int] | Exception] = {}
     notes: list[str] = []
@@ -365,16 +389,17 @@ def check_mirrors(
             why = pin_problem(ds, clients[server], cached_sizes, notes, cert_failed)
         except Unreachable as exc:
             report.unreachable[ds.key] = str(exc)
-            continue
+            why = None
         except UnknownServer as exc:
             why = str(exc)
         except Exception as exc:  # noqa: BLE001 -- one bad dataset must not stop the run
             why = f'{type(exc).__name__}: {exc}'
-        finally:
-            if notes:
-                report.warnings[ds.key] = '; '.join(notes)
-        if why is None:
-            report.passed.append(ds.key)
-        else:
+        if notes:
+            report.warnings[ds.key] = '; '.join(notes)
+        if why is not None:
             report.failed[ds.key] = why
+        elif ds.key not in report.unreachable:
+            report.passed.append(ds.key)
+        if progress is not None:
+            progress(ds.key, report._verdict(ds.key), report.warnings.get(ds.key))
     return report

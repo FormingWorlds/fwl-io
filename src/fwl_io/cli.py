@@ -362,10 +362,60 @@ def _cmd_mirror_pin(args: argparse.Namespace) -> int:
 
 
 def _cmd_check_mirrors(args: argparse.Namespace) -> int:
-    from fwl_io.pins import check_mirrors
+    import time
+    from concurrent.futures import Future
+    from threading import Lock, Thread
 
-    report = check_mirrors(args.dataverse_url)
-    print(report.summary())
+    from fwl_io.pins import _deadline, _installed_datasets, check_mirrors, manifest_lines
+
+    # Load providers on the main thread so that Julia starts and exits on the same thread.
+    datasets, errors = _installed_datasets()
+    pending = dict.fromkeys(ds.key for ds in datasets if ds.dataverse)
+    details = manifest_lines(errors)
+    details.extend(f'unpinned {ds.key}' for ds in datasets if not ds.dataverse)
+    result = Future()
+    lock = Lock()
+
+    def show(key, verdict, warning):
+        """Flush the verdict before the next request."""
+        with lock:
+            if time.monotonic() >= end:
+                raise TimeoutError
+            print(' '.join(verdict.splitlines()), flush=True)
+            del pending[key]
+            if warning:
+                details.append(f'WARNING {key}: {warning}')
+
+    def check():
+        """Keep a stalled connection from holding the command open."""
+        _deadline.set(end)
+        try:
+            report = check_mirrors(args.dataverse_url, datasets, progress=show)
+            report.manifest_errors.update(errors)
+            result.set_result(report)
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    end = time.monotonic() + args.timeout
+    try:
+        Thread(target=check, daemon=True).start()
+        report = result.result(timeout=max(0, end - time.monotonic()))
+    except TimeoutError:
+        if time.monotonic() < end:
+            raise
+        with lock:
+            if pending:
+                print(f'check-mirrors timed out after {args.timeout} s', file=sys.stderr)
+                for key in pending:
+                    print(f'UNCHECKED {key}')
+                for line in details:
+                    print(line)
+                return 124
+        # Every pin has a verdict, so the worker sends no more requests.
+        report = result.result()
+    finally:
+        end = 0  # A worker that outlives an interrupt prints no further verdict.
+    print(report.summary(include_pins=False))
     return report.exit_code
 
 
@@ -575,12 +625,19 @@ def main(argv: list[str] | None = None) -> int:
     p_check_mirrors = sub.add_parser(
         'check-mirrors',
         help='check that every pinned Dataverse mirror serves its registry; list unpinned datasets '
-        '(exit 1 wrong pin, 3 a pin could not be read, 4 no pin could be read)',
+        '(exit 1 wrong pin, 3 a pin could not be read, 4 no pin could be read, 124 timeout)',
     )
     p_check_mirrors.add_argument(
         '--dataverse-url',
         default=None,
         help='Dataverse base URL for every pin (default: the server of each pin DOI)',
+    )
+    p_check_mirrors.add_argument(
+        '--timeout',
+        type=int,
+        default=1800,
+        metavar='SECONDS',
+        help='total time for all pins (default 1800 s, exit 124 on timeout)',
     )
     p_check_mirrors.set_defaults(func=_cmd_check_mirrors)
 
@@ -603,6 +660,8 @@ def main(argv: list[str] | None = None) -> int:
     p_latest.set_defaults(func=_cmd_latest)
 
     args = parser.parse_args(argv)
+    if args.command == 'check-mirrors' and not 0 < args.timeout <= 2**31 - 1:
+        parser.error('--timeout must be a positive number of seconds up to 2147483647')
     try:
         if args.command in NETWORK_COMMANDS:
             require_online(f'the {args.command} command')

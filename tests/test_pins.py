@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import re
 import ssl
+import time
+from concurrent.futures import Future
 from datetime import date
+from threading import Event, Thread, current_thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -468,6 +472,239 @@ def test_check_mirrors_sorts_every_dataset(tmp_path, monkeypatch):
     ]
 
 
+def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
+    """The next request sees the flushed verdict, including an unreachable pin."""
+    client = FakeClient()
+    datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
+    _patch(monkeypatch, datasets, client=client)
+
+    flushes = []
+
+    class VerdictStream(io.StringIO):
+        """Record the mirror results visible at each flush."""
+
+        def flush(self):
+            """Save the lines written so far."""
+            super().flush()
+            flushes.append(self.getvalue().splitlines())
+
+    output = VerdictStream()
+    monkeypatch.setattr('sys.stdout', output)
+    before_requests = []
+    discovery_threads = []
+
+    def discover():
+        """Simulate ten seconds of manifest loading before the pin checks."""
+        discovery_threads.append(current_thread())
+        return _Discovery({'m': datasets}, {})
+
+    monkeypatch.setattr(pins, '_discover_all', discover)
+    monkeypatch.setattr(pins.time, 'monotonic', lambda: 10 if discovery_threads else 0)
+
+    def request(*args, **kwargs):
+        """Count flushes at the start of each request."""
+        before_requests.append((len(flushes), pins._deadline.get()))
+        if len(before_requests) == 1:
+            raise DataverseRetryableError('504')
+        return client.body
+
+    monkeypatch.setattr(client, '_request', request)
+    assert main(['check-mirrors']) == 3
+    assert discovery_threads == [current_thread()]
+    assert before_requests == [(0, 1810), (1, 1810), (2, 1810)]
+    lines = output.getvalue().splitlines()
+    assert flushes == [lines[:n] for n in range(1, len(datasets) + 1)]
+    assert lines[0].startswith('UNREACHABLE a:')
+    assert lines[1:3] == ['PASS b', 'PASS c']
+    assert len(lines) == 4
+
+
+def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys, waits):
+    """The deadline includes the current pin and excludes unpinned datasets."""
+    client = FakeClient()
+    datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
+    datasets.append(_dataset(tmp_path, 'loose', pin=None))
+    _patch(monkeypatch, datasets, client=client, errors={'other': _UNREAD})
+    release = Event()
+    workers = []
+    sizes = Mock(return_value=_sizes(SOURCE))
+    monkeypatch.setattr(pins, 'zenodo_sizes', sizes)
+
+    def request(*args, **kwargs):
+        """Block the second request until the command exits."""
+        workers.append(current_thread())
+        if len(workers) == 1:
+            raise _cert_dataverse_error()
+        if len(workers) == 2:
+            return FakeClient(files=[_file('a.dat', 'MD5', 'a' * 32, 10)]).body
+        release.wait(3)
+        return client.body
+
+    monkeypatch.setattr(client, '_request', request)
+    try:
+        assert main(['check-mirrors', '--timeout', '1']) == 124
+        assert len(workers) == 3 and workers[-1].is_alive()
+        # The interpreter waits at exit for a thread that is not a daemon.
+        assert workers[-1].daemon
+    finally:
+        release.set()
+    workers[-1].join(2)
+    assert len(workers) == 3 and not workers[-1].is_alive()
+    assert waits == [30]
+    sizes.assert_not_called()
+    out = capsys.readouterr()
+    assert out.out.splitlines() == [
+        'PASS a',
+        'UNCHECKED b',
+        'UNCHECKED c',
+        'FAIL other: MANIFEST FAILED TO LOAD, x',
+        'unpinned loose',
+        'WARNING a: doi:10.34894/ABCDEF: certificate error, recovered after 2 attempts',
+    ]
+    assert '1 s' in out.err
+
+
+def test_check_mirrors_summarises_a_late_last_verdict(tmp_path, monkeypatch, capsys):
+    """With a verdict for every pin the summary and the exit code of the FAIL stand."""
+    datasets = [_dataset(tmp_path, 'a'), _dataset(tmp_path, 'b', files={'b.dat': MD5_B})]
+    _patch(monkeypatch, [*datasets, _dataset(tmp_path, 'loose', pin=None)])
+
+    class SlowStream(io.StringIO):
+        """Hold the last verdict in its flush until the limit has passed."""
+
+        def flush(self):
+            """Delay the worker after it wrote the verdict of b."""
+            super().flush()
+            if 'FAIL b' in self.getvalue():
+                time.sleep(1.5)
+
+    def slow_report(*args, check=pins.check_mirrors, **kwargs):
+        """Return the report some time after the last verdict."""
+        report = check(*args, **kwargs)
+        time.sleep(0.3)
+        return report
+
+    monkeypatch.setattr(pins, 'check_mirrors', slow_report)
+    output = SlowStream()
+    monkeypatch.setattr('sys.stdout', output)
+    assert main(['check-mirrors', '--timeout', '1']) == 1
+    assert capsys.readouterr().err == ''
+    lines = output.getvalue().splitlines()
+    assert lines[0] == 'PASS a' and lines[1].startswith('FAIL b: ')
+    assert lines[2].startswith('pins served by their mirror: 1, wrong: 1,')
+    assert lines[3:] == ['unpinned loose']
+
+
+def test_check_mirrors_times_out_when_the_worker_meets_the_limit(tmp_path, monkeypatch, capsys):
+    """An error that the worker raises at the limit is a timeout of the command."""
+    _patch(monkeypatch, [_dataset(tmp_path, 'a')])
+
+    def expire(*args, **kwargs):
+        """Stop at the limit as a read does."""
+        while time.monotonic() < pins._deadline.get():
+            time.sleep(0.05)
+        raise TimeoutError
+
+    class LateWait(Future):
+        """Let the error of the worker reach the main thread before its own wait ends."""
+
+        def result(self, timeout=None):
+            """Return the outcome of the worker."""
+            return super().result(timeout + 2)
+
+    monkeypatch.setattr(pins, 'check_mirrors', expire)
+    monkeypatch.setattr('concurrent.futures.Future', LateWait)
+    assert main(['check-mirrors', '--timeout', '1']) == 124
+    assert capsys.readouterr().out == 'UNCHECKED a\n'
+
+
+@pytest.mark.parametrize('error', [OSError, TimeoutError])
+def test_check_mirrors_reports_a_worker_error_before_the_limit(
+    error, tmp_path, monkeypatch, capsys
+):
+    """An error of the worker ends the command with its message, not as a timeout."""
+    _patch(monkeypatch, [_dataset(tmp_path)])
+    monkeypatch.setattr(pins, 'check_mirrors', Mock(side_effect=error('worker stopped')))
+    assert main(['check-mirrors', '--timeout', '2']) == 1
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ('', 'fwl-io: worker stopped\n')
+
+
+def _interrupt_when(monkeypatch, event):
+    """Raise KeyboardInterrupt in the main thread when the started worker sets ``event``."""
+
+    def interrupted_start(worker, start=Thread.start):
+        """Raise as Ctrl-C does before the main thread waits for the report."""
+        start(worker)
+        assert event.wait(3)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Thread, 'start', interrupted_start)
+
+
+def test_check_mirrors_interrupts_a_blocked_print(tmp_path, monkeypatch):
+    """Ctrl-C ends the command while the worker waits for a blocked stdout."""
+    _patch(monkeypatch, [_dataset(tmp_path)])
+    blocked, release = Event(), Event()
+    workers, resumed = [], []
+
+    class BlockedStream(io.StringIO):
+        """Hold a flush as a paused pipe does."""
+
+        def flush(self):
+            """Wait until the command has ended."""
+            workers.append(current_thread())
+            blocked.set()
+            release.wait(3)
+            resumed.append(True)
+
+    monkeypatch.setattr('sys.stdout', BlockedStream())
+    _interrupt_when(monkeypatch, blocked)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            main(['check-mirrors', '--timeout', '10'])
+        assert not resumed
+    finally:
+        release.set()
+    workers[0].join(2)
+
+
+def test_check_mirrors_prints_no_verdict_after_an_interrupt(tmp_path, monkeypatch, capsys):
+    """After Ctrl-C the check in progress ends without a line, and no other pin starts."""
+    client = FakeClient()
+    _patch(monkeypatch, [_dataset(tmp_path, k) for k in ('a', 'b', 'c')], client=client)
+    second, release = Event(), Event()
+    workers = []
+
+    def request(*args, **kwargs):
+        """Block the second request until the command exits."""
+        workers.append(current_thread())
+        if len(workers) == 2:
+            second.set()
+            release.wait(3)
+        return client.body
+
+    _interrupt_when(monkeypatch, second)
+    monkeypatch.setattr(client, '_request', request)
+    with pytest.raises(KeyboardInterrupt):
+        main(['check-mirrors', '--timeout', '10'])
+    release.set()
+    workers[-1].join(2)
+    assert len(workers) == 2 and not workers[-1].is_alive()
+    assert capsys.readouterr().out == 'PASS a\n'
+
+
+@pytest.mark.parametrize('value', ['0', '-1', 'nan', 'inf', '2147483648'])
+def test_check_mirrors_rejects_an_invalid_limit(value, monkeypatch, capsys):
+    """An invalid limit must not start discovery."""
+    discover = Mock()
+    monkeypatch.setattr(pins, '_discover_all', discover)
+    with pytest.raises(SystemExit) as exc:
+        main(['check-mirrors', '--timeout', value])
+    assert exc.value.code == 2 and '--timeout' in capsys.readouterr().err
+    discover.assert_not_called()
+
+
 def test_an_unexpected_error_fails_one_dataset_only(tmp_path, monkeypatch):
     """An error of any type in one dataset is a FAIL for it, and the run goes on."""
     broken = _dataset(tmp_path, 'g.one', pin='10.34894/BROKEN')
@@ -838,12 +1075,12 @@ def test_doi_org_is_tried_once_after_failing_every_certificate_attempt(
     assert 'not retried since doi.org failed' in report.warnings['g.B']
 
 
-def test_check_mirrors_reads_each_pin_from_its_server_by_default(monkeypatch, capsys):
+def test_check_mirrors_reads_each_pin_from_its_server_by_default(tmp_path, monkeypatch):
     """Without --dataverse-url the command lets each pin name its server."""
     called = []
-    monkeypatch.setattr(pins, 'check_mirrors', lambda url: called.append(url) or MirrorReport())
-    main(['check-mirrors'])
-    assert called == [None]
+    _patch(monkeypatch, [_dataset(tmp_path)], seen=called)
+    assert main(['check-mirrors']) == 0
+    assert called == [('https://dataverse.nl', '')]
 
 
 def test_a_certificate_failure_on_one_server_leaves_another_checked(tmp_path, monkeypatch, waits):
