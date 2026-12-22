@@ -588,10 +588,11 @@ def test_check_mirrors_summarises_a_late_last_verdict(tmp_path, monkeypatch, cap
     output = SlowStream()
     monkeypatch.setattr('sys.stdout', output)
     assert main(['check-mirrors', '--timeout', '1']) == 1
+    assert capsys.readouterr().err == ''
     lines = output.getvalue().splitlines()
     assert lines[0] == 'PASS a' and lines[1].startswith('FAIL b: ')
     assert lines[2].startswith('pins served by their mirror: 1, wrong: 1,')
-    assert len(lines) == 3 and capsys.readouterr().err == ''
+    assert len(lines) == 3
 
 
 @pytest.mark.parametrize('error', [OSError, TimeoutError])
