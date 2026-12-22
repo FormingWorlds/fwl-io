@@ -476,19 +476,19 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
     datasets = [_dataset(tmp_path, k) for k in ('a', 'b', 'c')]
     _patch(monkeypatch, datasets, client=client)
 
-    class VerdictStream(io.StringIO):
-        """Count each flush of the mirror results."""
+    flushes = []
 
-        flush_count = 0
+    class VerdictStream(io.StringIO):
+        """Record the mirror results visible at each flush."""
 
         def flush(self):
-            """Record a completed flush."""
+            """Save the lines written so far."""
             super().flush()
-            self.flush_count += 1
+            flushes.append(self.getvalue().splitlines())
 
     output = VerdictStream()
     monkeypatch.setattr('sys.stdout', output)
-    flushed = []
+    before_requests = []
     discovery_threads = []
 
     def discover():
@@ -501,17 +501,17 @@ def test_check_mirrors_flushes_each_verdict(tmp_path, monkeypatch):
 
     def request(*args, **kwargs):
         """Count flushes at the start of each request."""
-        flushed.append((output.flush_count, pins._deadline.get()))
-        if len(flushed) == 1:
+        before_requests.append((len(flushes), pins._deadline.get()))
+        if len(before_requests) == 1:
             raise DataverseRetryableError('504')
         return client.body
 
     monkeypatch.setattr(client, '_request', request)
     assert main(['check-mirrors']) == 3
     assert discovery_threads == [current_thread()]
-    assert flushed == [(0, 1810), (1, 1810), (2, 1810)]
-    assert output.flush_count == len(datasets)
+    assert before_requests == [(0, 1810), (1, 1810), (2, 1810)]
     lines = output.getvalue().splitlines()
+    assert flushes == [lines[:n] for n in range(1, len(datasets) + 1)]
     assert lines[0].startswith('UNREACHABLE a:')
     assert lines[1:3] == ['PASS b', 'PASS c']
     assert len(lines) == 4
