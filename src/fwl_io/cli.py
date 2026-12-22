@@ -368,10 +368,12 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
 
     from fwl_io.pins import _deadline, _installed_datasets, check_mirrors, manifest_lines
 
-    end = time.monotonic() + args.timeout
+    # Load providers on the main thread so that Julia starts and exits on the same thread.
+    datasets, errors = _installed_datasets()
+    pending = dict.fromkeys(ds.key for ds in datasets if ds.dataverse)
+    details = manifest_lines(errors)
+    details.extend(f'unpinned {ds.key}' for ds in datasets if not ds.dataverse)
     result = Future()
-    pending = {}
-    details = []
     lock = Lock()
 
     def show(key, verdict, warning):
@@ -388,17 +390,13 @@ def _cmd_check_mirrors(args: argparse.Namespace) -> int:
         """Keep a stalled connection from holding the command open."""
         _deadline.set(end)
         try:
-            datasets, errors = _installed_datasets()
-            with lock:
-                pending.update(dict.fromkeys(ds.key for ds in datasets if ds.dataverse))
-                details.extend(manifest_lines(errors))
-                details.extend(f'unpinned {ds.key}' for ds in datasets if not ds.dataverse)
             report = check_mirrors(args.dataverse_url, datasets, progress=show)
             report.manifest_errors.update(errors)
             result.set_result(report)
         except BaseException as exc:
             result.set_exception(exc)
 
+    end = time.monotonic() + args.timeout
     Thread(target=check, daemon=True).start()
     try:
         report = result.result(timeout=max(0, end - time.monotonic()))
