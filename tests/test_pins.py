@@ -6,11 +6,11 @@ import copy
 import io
 import json
 import re
-import signal
 import ssl
 import time
+from concurrent.futures import Future
 from datetime import date
-from threading import Event, current_thread, main_thread
+from threading import Event, current_thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -610,17 +610,26 @@ def test_check_mirrors_prints_no_verdict_after_an_interrupt(tmp_path, monkeypatc
     """After Ctrl-C the check in progress ends without a line, and no other pin starts."""
     client = FakeClient()
     _patch(monkeypatch, [_dataset(tmp_path, k) for k in ('a', 'b', 'c')], client=client)
-    release = Event()
+    second, release = Event(), Event()
     workers = []
 
     def request(*args, **kwargs):
-        """Interrupt the command during the second request."""
+        """Block the second request until the command exits."""
         workers.append(current_thread())
         if len(workers) == 2:
-            signal.pthread_kill(main_thread().ident, signal.SIGINT)
+            second.set()
             release.wait(3)
         return client.body
 
+    class InterruptedFuture(Future):
+        """Raise as Ctrl-C does while the main thread waits for the report."""
+
+        def result(self, timeout=None):
+            """Interrupt the wait during the second request."""
+            assert second.wait(3)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr('concurrent.futures.Future', InterruptedFuture)
     monkeypatch.setattr(client, '_request', request)
     with pytest.raises(KeyboardInterrupt):
         main(['check-mirrors', '--timeout', '10'])
