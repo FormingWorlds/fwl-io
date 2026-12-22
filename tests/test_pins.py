@@ -8,9 +8,8 @@ import json
 import re
 import ssl
 import time
-from concurrent.futures import Future
 from datetime import date
-from threading import Event, current_thread
+from threading import Event, Thread, current_thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -622,15 +621,13 @@ def test_check_mirrors_prints_no_verdict_after_an_interrupt(tmp_path, monkeypatc
             release.wait(3)
         return client.body
 
-    class InterruptedFuture(Future):
-        """Raise as Ctrl-C does while the main thread waits for the report."""
+    def interrupted_start(worker, start=Thread.start):
+        """Raise as Ctrl-C does before the main thread waits for the report."""
+        start(worker)
+        assert second.wait(3)
+        raise KeyboardInterrupt
 
-        def result(self, timeout=None):
-            """Interrupt the wait during the second request."""
-            assert second.wait(3)
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr('concurrent.futures.Future', InterruptedFuture)
+    monkeypatch.setattr(Thread, 'start', interrupted_start)
     monkeypatch.setattr(client, '_request', request)
     with pytest.raises(KeyboardInterrupt):
         main(['check-mirrors', '--timeout', '10'])
