@@ -6,9 +6,11 @@ import copy
 import io
 import json
 import re
+import signal
 import ssl
+import time
 from datetime import date
-from threading import Event, current_thread
+from threading import Event, current_thread, main_thread
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -542,6 +544,8 @@ def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys, waits):
     try:
         assert main(['check-mirrors', '--timeout', '1']) == 124
         assert len(workers) == 3 and workers[-1].is_alive()
+        # The interpreter waits at exit for a thread that is not a daemon.
+        assert workers[-1].daemon
     finally:
         release.set()
     workers[-1].join(2)
@@ -558,6 +562,65 @@ def test_check_mirrors_interrupts_a_read(tmp_path, monkeypatch, capsys, waits):
         'WARNING a: doi:10.34894/ABCDEF: certificate error, recovered after 2 attempts',
     ]
     assert '1 s' in out.err
+
+
+def test_check_mirrors_summarises_a_late_last_verdict(tmp_path, monkeypatch, capsys):
+    """With a verdict for every pin the summary and the exit code of the FAIL stand."""
+    datasets = [_dataset(tmp_path, 'a'), _dataset(tmp_path, 'b', files={'b.dat': MD5_B})]
+    _patch(monkeypatch, datasets)
+
+    class SlowStream(io.StringIO):
+        """Hold the last verdict in its flush until the limit has passed."""
+
+        def flush(self):
+            """Delay the worker after it wrote the verdict of b."""
+            super().flush()
+            if 'FAIL b' in self.getvalue():
+                time.sleep(1.5)
+
+    output = SlowStream()
+    monkeypatch.setattr('sys.stdout', output)
+    assert main(['check-mirrors', '--timeout', '1']) == 1
+    lines = output.getvalue().splitlines()
+    assert lines[0] == 'PASS a' and lines[1].startswith('FAIL b: ')
+    assert lines[2].startswith('pins served by their mirror: 1, wrong: 1,')
+    assert len(lines) == 3 and capsys.readouterr().err == ''
+
+
+@pytest.mark.parametrize('error', [OSError, TimeoutError])
+def test_check_mirrors_reports_a_worker_error_before_the_limit(
+    error, tmp_path, monkeypatch, capsys
+):
+    """An error of the worker ends the command with its message, not as a timeout."""
+    _patch(monkeypatch, [_dataset(tmp_path)])
+    monkeypatch.setattr(pins, 'check_mirrors', Mock(side_effect=error('worker stopped')))
+    assert main(['check-mirrors', '--timeout', '2']) == 1
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ('', 'fwl-io: worker stopped\n')
+
+
+def test_check_mirrors_prints_no_verdict_after_an_interrupt(tmp_path, monkeypatch, capsys):
+    """After Ctrl-C the check in progress ends without a line, and no other pin starts."""
+    client = FakeClient()
+    _patch(monkeypatch, [_dataset(tmp_path, k) for k in ('a', 'b', 'c')], client=client)
+    release = Event()
+    workers = []
+
+    def request(*args, **kwargs):
+        """Interrupt the command during the second request."""
+        workers.append(current_thread())
+        if len(workers) == 2:
+            signal.pthread_kill(main_thread().ident, signal.SIGINT)
+            release.wait(3)
+        return client.body
+
+    monkeypatch.setattr(client, '_request', request)
+    with pytest.raises(KeyboardInterrupt):
+        main(['check-mirrors', '--timeout', '10'])
+    release.set()
+    workers[-1].join(2)
+    assert len(workers) == 2 and not workers[-1].is_alive()
+    assert capsys.readouterr().out == 'PASS a\n'
 
 
 @pytest.mark.parametrize('value', ['0', '-1', 'nan', 'inf', '2147483648'])
