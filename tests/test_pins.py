@@ -630,6 +630,45 @@ def test_check_mirrors_reports_a_worker_error_before_the_limit(
     assert (out.out, out.err) == ('', 'fwl-io: worker stopped\n')
 
 
+def _interrupt_when(monkeypatch, event):
+    """Raise KeyboardInterrupt in the main thread when the started worker sets ``event``."""
+
+    def interrupted_start(worker, start=Thread.start):
+        """Raise as Ctrl-C does before the main thread waits for the report."""
+        start(worker)
+        assert event.wait(3)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Thread, 'start', interrupted_start)
+
+
+def test_check_mirrors_interrupts_a_blocked_print(tmp_path, monkeypatch):
+    """Ctrl-C ends the command while the worker waits for a blocked stdout."""
+    _patch(monkeypatch, [_dataset(tmp_path)])
+    blocked, release = Event(), Event()
+    workers, resumed = [], []
+
+    class BlockedStream(io.StringIO):
+        """Hold a flush as a paused pipe does."""
+
+        def flush(self):
+            """Wait until the command has ended."""
+            workers.append(current_thread())
+            blocked.set()
+            release.wait(3)
+            resumed.append(True)
+
+    monkeypatch.setattr('sys.stdout', BlockedStream())
+    _interrupt_when(monkeypatch, blocked)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            main(['check-mirrors', '--timeout', '10'])
+        assert not resumed
+    finally:
+        release.set()
+    workers[0].join(2)
+
+
 def test_check_mirrors_prints_no_verdict_after_an_interrupt(tmp_path, monkeypatch, capsys):
     """After Ctrl-C the check in progress ends without a line, and no other pin starts."""
     client = FakeClient()
@@ -645,13 +684,7 @@ def test_check_mirrors_prints_no_verdict_after_an_interrupt(tmp_path, monkeypatc
             release.wait(3)
         return client.body
 
-    def interrupted_start(worker, start=Thread.start):
-        """Raise as Ctrl-C does before the main thread waits for the report."""
-        start(worker)
-        assert second.wait(3)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(Thread, 'start', interrupted_start)
+    _interrupt_when(monkeypatch, second)
     monkeypatch.setattr(client, '_request', request)
     with pytest.raises(KeyboardInterrupt):
         main(['check-mirrors', '--timeout', '10'])
