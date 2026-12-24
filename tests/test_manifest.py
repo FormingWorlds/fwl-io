@@ -609,6 +609,21 @@ def test_the_paleos_two_phase_dataset_reads_only_its_four_pt_tables():
     assert not any('_ps_' in name or 'iron' in name for name in ds.registry())
 
 
+def test_monteux_plus_600_serves_the_solidus_as_solidus_dat():
+    """Each file name of the Monteux+600 dataset has the checksum of its own curve.
+
+    Record 25570486 holds the solidus of Monteux et al. (2016) in solidus.dat and the curve 600 K
+    above it in liquidus.dat. Record 15728091 holds the same two files with the names exchanged.
+    """
+    by_key = {ds.key: ds for ds in load_manifest(shared_manifest_path())}
+    ds = by_key['interior.melting_curves.monteux_plus_600']
+    assert ds.zenodo == '10.5281/zenodo.25570486'
+    assert ds.registry() == {
+        'liquidus.dat': 'md5:e70660c7ff400609fc3ed442ea0eac84',
+        'solidus.dat': 'md5:7d652243d6b167a323ba5886fdde5d21',
+    }
+
+
 def test_legacy_layout_keys_are_declared_or_owned_by_other_manifests():
     """Every legacy-layout key names a shared dataset or one a model manifest declares."""
     from fwl_io.relocate import _legacy_locations

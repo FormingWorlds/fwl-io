@@ -374,8 +374,7 @@ dataverse = "10.34894/CAPTKK"
 
 [interior.melting_curves.monteux_plus_600]
 name = "Melting curves, Monteux+600"
-zenodo = "10.5281/zenodo.15728091"
-dataverse = "10.34894/ES4HFM"
+zenodo = "10.5281/zenodo.25570486"
 
 [interior.melting_curves.monteux_minus_600]
 name = "Melting curves, Monteux-600"
