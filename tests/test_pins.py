@@ -846,10 +846,12 @@ def test_spectral_file_entries_match_their_key():
             assert {f'{stem}.sf', f'{stem}.sf_k'} <= names
 
 
-def test_every_dataset_of_the_shared_manifest_has_a_mirror():
-    """Every shared dataset names a DataverseNL mirror, the PHOENIX spectra included."""
+def test_the_shared_datasets_without_a_mirror_are_the_listed_ones():
+    """Every shared dataset names a DataverseNL mirror, the PHOENIX spectra included, except
+    Monteux+600, whose record 25570486 has no mirror."""
     datasets = {ds.key: ds.dataverse for ds in load_manifest(shared_manifest_path())}
-    assert [key for key, pin in datasets.items() if not pin] == []
+    without = [key for key, pin in datasets.items() if not pin]
+    assert without == ['interior.melting_curves.monteux_plus_600']
     assert datasets['star.spectra.phoenix'] == '10.34894/YSN9JJ'
 
 
