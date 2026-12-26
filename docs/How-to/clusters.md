@@ -11,6 +11,15 @@ Compute nodes usually have no internet access, and many jobs share one data tree
 3. Fetch optional data by key. For example, use `fwl-io fetch --key star.spectra.solar` for the solar spectra.
 4. Run `fwl-io check <model>` for model data. Use `fwl-io cache check --key star.spectra.solar` for the optional example.
 
+## File permissions
+
+Set the file creation mask (`umask`) before you populate a shared tree. Check that another account can read the files and traverse their parent folders.
+
+- New plain downloads and completion stamps use the permissions of a new file under that mask.
+- Copies from the group cache use the same rule, including copies of extracted files. The source stays unchanged.
+- Direct extraction can use permissions from the archive, particularly for tar files. Check the extracted tree before you share it.
+- A repeat fetch leaves the permissions of files and stamps it reuses unchanged.
+
 ## Offline mode
 
 In the job script, set the folder that you filled in step 1 and disable downloads.
@@ -32,9 +41,9 @@ export FWL_DATA_CACHE=/projects/shared/fwl_data
 
 For a plain file, fwl-io checks the cached file against the registry checksum before it copies the file into the job's own `FWL_DATA`. For an extracted archive, it checks the [completion stamp](../Explanations/manifests.md#archive-datasets) and copies the listed files. It cannot detect a change to the contents of an extracted file. Neither operation writes to the cache.
 
-New plain files and completion stamps take the permissions of a new file under the job's file creation mask (`umask`). A repeat fetch leaves the permissions of files and stamps it reuses unchanged.
+See [File permissions](#file-permissions) before you populate the cache.
 
-If the cache directory is absent on a compute node, fwl-io ignores it. Each separate destination needs space for its own copy. Make sure a second account can read the group files and traverse their parent folders before you submit the jobs.
+If the cache directory is absent on a compute node, fwl-io ignores it. Each separate destination needs space for its own copy.
 
 ## Concurrent jobs
 

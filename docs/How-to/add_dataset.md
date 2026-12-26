@@ -59,7 +59,14 @@ You have an issue with a download link. The names in bold are those of the Zenod
 1. Check the request: the fields of route A are complete, and the key follows the [target layout](../Explanations/manifests.md#the-fwl_data-layout). Confirm the key in a comment, or ask for another one. Download the files of the link (unpack them when the service gives one archive), and compare their names and approximate sizes with the **Files** field of the request. Check that the README is there and describes each file. When something differs, ask in the issue and stop.
 2. Sign in to Zenodo with your own account. Open the [page of the community](https://zenodo.org/communities/proteus_framework) and select **New upload**; the header of the form then shows the community.
 3. Select **Upload files** and add every file.
-4. Fill in the form from the request: **Resource type** Dataset; the title from Title; **Creators** from Authors, each with family name, given names, the ORCID as name identifier and the affiliation; the description from Description, with a last line "Reference: https://doi.org/" and the DOI of Reference to cite; the license, under **Licenses and rights**, from Licence (CC-BY-4.0 is "Creative Commons Attribution 4.0 International"). Leave the other fields as the form sets them.
+4. Copy the following fields from the request into the Zenodo form. Leave the other fields at their defaults.
+
+    - **Resource type** selects Dataset.
+    - **Title** takes the title from the request.
+    - **Creators** lists each author with family name, given names, ORCID and affiliation. Use the ORCID as the name identifier.
+    - **Description** takes the description from the request. Append `Reference: https://doi.org/` followed by the DOI from **Reference to cite** on the last line.
+    - **Licenses and rights** takes the requested licence. For CC-BY-4.0, select **Creative Commons Attribution 4.0 International**.
+
 5. Select **Submit for review**. A maintainer accepts the submission, you or another one: on the page of the community open the **Requests** tab and select **Accept and publish** ([Review submissions](https://help.zenodo.org/docs/communities/review-submissions/)). Zenodo then publishes the record. For a new version of a record that you can edit, open the record, select **New version**, select **Import files** or add the files, and select **Publish**.
 6. Give edit access, when the record is published: on its page select **Share**, then **Add people**; search the requester (ask in the issue for the Zenodo user name) and every other member of the team `proteus-maintainer` in the **User** field, select **Can edit** under **Access**, and select **Add**. Only a user with a public Zenodo profile can be found; note in the issue who could not be added.
 7. Write the version DOI of the record, the DOI that its page shows, into a comment of the issue. Continue with [the mirror](update_dataset.md#a-maintainer-creates-the-mirror) unless the notes say that none is wanted.

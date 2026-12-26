@@ -75,7 +75,9 @@ Each physical domain has a folder. Both interior modules use `interior/` for the
 
 Naming rules for dataset directories: all lowercase snake_case; for datasets identified by a publication, author tag first and year second, then any descriptor (`baraffe_2015`, `zeng_2019`, `dk09_1tpa_elec_free`); datasets without a citation use their plain source or product name (`solar`, `phoenix`, `muscles`).
 
-Below its dataset directory, every dataset resolves into a version folder `r<zenodo-record-id>` derived from its manifest pin, so updated deposits land beside superseded ones instead of overwriting them. Fetching a dataset as a whole (the model-facing `fetch_for`) writes a `.fwl-io.json` stamp into its version folder, recording the schema version, the pinned DOI, the file checksums, and the fetch date, so a completed dataset directory or a shared read-only cache is self-describing.
+A dataset lives in a version folder named `r<zenodo-record-id>` below its dataset folder. The manifest pin selects the version. Different versions can coexist.
+
+A whole-dataset fetch through `fetch_for` or `Fetcher.fetch_all` writes a completion stamp named `.fwl-io.json`. It records the schema version, pinned DOI, registry checksums and fetch date. The stamp travels with the folder when you copy it to a shared cache.
 
 ```
 FWL_DATA/
@@ -123,4 +125,4 @@ The tree holds **immutable fetched reference data only**: anything generated at 
 
 The shared manifest lists PROTEUS and Zalmoxis as consumers of `interior.eos.seager_2007` and `interior.mass_radius.zeng_2019`. The table maps the corresponding old folders to different keys under `interior_struct` and `observe`. Relocation considers those keys only when a provider declares them. Fetch the shared keys for the shared copies.
 
-The Chabrier archive unpacks with its own top-level directory, so its files sit one level below the version folder, in `interior/eos/chabrier_2021_hhe/r<recid>/EOS_Chabrier2021_HHe/`. The archive also holds macOS `._*` metadata files and a `.DS_Store`, which are extracted with it. `fwl-io relocate` reports the Chabrier dataset as unresolvable, since it is an archive dataset.
+The Chabrier archive unpacks with its own top-level directory, so its files sit one level below the version folder, in `interior/eos/chabrier_2021_hhe/r<recid>/EOS_Chabrier2021_HHe/`. The archive also holds macOS `._*` metadata files and a `.DS_Store`, which are extracted with it. When the old folder exists, `fwl-io relocate` reports Chabrier as `unresolvable`. The registry gives the checksum of the archive. It cannot verify the individual files in the old folder.

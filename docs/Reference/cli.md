@@ -143,7 +143,7 @@ Both folders stay in place. The command calls the old copy redundant only when e
 | A link, a blocked path or a special file or directory in place of a registered file | `unresolvable` |
 | The command cannot read part of the old folder | `unresolvable` |
 
-If the command cannot complete the comparison, it lists any checksum differences it found under `unresolvable`.
+If the checksum comparison succeeds, the report retains any differences alongside links, blocked paths, special files or unreadable subfolders. If a registered file cannot be read for hashing, the report can stop at that error for the dataset.
 
 ### Other states
 
@@ -275,7 +275,17 @@ The command creates no dataset. It exits 1 if the dataset is already published, 
 fwl-io mirror-status
 ```
 
-Lists the datasets of the installed manifests whose Dataverse mirror needs work: one without a `dataverse` pin (UNPINNED, with its Zenodo DOI), and one whose Zenodo record has a newer version than the one pinned (STALE: the manifest needs a new pin, and that version a mirror). A dataset can be both. A dataset without a pin whose record is not an accepted record of a Zenodo community of the framework ([the rule](../How-to/add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)) is also listed as OUTSIDE: no mirror is created for it. The command reads only Zenodo: `<record>/versions/latest` once per record, and the record itself for a dataset without a pin; a record that cannot be read is listed as UNREADABLE. A manifest left out of discovery is a FAIL line, reported as `MANIFEST FAILED TO LOAD` or `MANIFEST NOT USED` as `fwl-io check-mirrors` reports it. Exit is 1 when a manifest is left out or offline mode is active, 5 when a dataset needs work, 3 when the only problem is a record that could not be read, and 0 otherwise.
+Finds datasets in the installed manifests that need a mirror or a new pin. It queries only Zenodo. It reads `<record>/versions/latest` once per record and checks community membership for records without a Dataverse pin.
+
+| Line | Meaning |
+| --- | --- |
+| `UNPINNED` | No Dataverse pin. The line gives the Zenodo DOI. |
+| `STALE` | A newer Zenodo version needs a pin and a mirror. A dataset can also be `UNPINNED`. |
+| `OUTSIDE` | The unpinned record fails the [community rule](../How-to/add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo). No mirror is created for it. |
+| `UNREADABLE` | The command could not read the Zenodo record. |
+| `FAIL` | Discovery excluded a manifest. Look for `MANIFEST FAILED TO LOAD` or `MANIFEST NOT USED`. |
+
+Exit status is 1 for an excluded manifest or offline mode, then 5 for a missing or stale pin. An unreadable record alone gives 3. Otherwise the command exits 0.
 
 ## fwl-io latest
 
@@ -283,7 +293,23 @@ Lists the datasets of the installed manifests whose Dataverse mirror needs work:
 fwl-io latest [--prefix PREFIX]
 ```
 
-Checks that the Zenodo record each dataset pins is the newest version of that record, for every dataset of the installed manifests whose key starts with `PREFIX` (all datasets without it). It reads `<record>/versions/latest` once per pinned record (Zenodo answers it with a redirect to the newest version), with no retry, and nothing else. A dataset with a newer version is a STALE line (the manifest needs a new pin). A record that Zenodo does not serve (HTTP 4xx other than 401, 403, 408 and 429, or a reply without a record id) is a GONE line; any other read failure (a connection fault, a timeout, a cut body, a reply that is not JSON, HTTP 401, 403, 408, 429 or 5xx) is an UNREADABLE line. A key that more than one dataset declares is named `<key> (Zenodo <record>)` on each line, once per declaration. A last line counts the datasets whose pin is the newest version, those with a newer version and those not checked, gone ones included. A prefix that no dataset key starts with exits 1, so a mistyped prefix never passes. Exit is 1 when a manifest is left out of discovery or offline mode is active, 5 when a newer version exists, 4 when a record is gone or no record could be read, 3 when the only problem is a record that could not be read for now, and 0 otherwise. The workflow `latest-paleos.yaml` runs `fwl-io latest --prefix interior.eos.paleos` each day and fails on every exit status other than 0 and 3; on exit 3 it leaves a warning, and the unread datasets were not checked. A Zenodo outage that lasts a day and covers every PALEOS record therefore gives one failed run that day.
+Checks the Zenodo version of each dataset whose key starts with `PREFIX`. Omit the prefix to check every installed dataset. The command reads `<record>/versions/latest` once per record without retries. For a repeated key it names each declaration as `<key> (Zenodo <record>)`.
+
+| Line | Meaning |
+| --- | --- |
+| `STALE` | A newer version exists. Update the manifest pin. |
+| `GONE` | The reply lacks a record ID or Zenodo returned HTTP 4xx other than 401, 403, 408 or 429. |
+| `UNREADABLE` | The read failed for another reason, such as a timeout, a truncated response, invalid JSON or a server error. |
+
+The summary counts current pins, stale pins and unchecked records. Unchecked records include those marked `GONE`. The first applicable exit status takes precedence.
+
+- 1 means an excluded manifest, offline mode or a prefix with no matches.
+- 5 means a newer version exists.
+- 4 means a record is gone or no record could be read.
+- 3 means some reads failed but the other pins are current.
+- 0 means every selected pin is current.
+
+The daily workflow `latest-paleos.yaml` runs `fwl-io latest --prefix interior.eos.paleos`. Status 3 gives a warning. All other nonzero codes fail the run, including a Zenodo outage that affects every PALEOS record.
 
 ## fwl-io mirror-sync
 
@@ -323,7 +349,15 @@ A refusal before creation can let another record proceed. A `FAIL draft` line en
 fwl-io mirror-pin <persistent-id> [--manifest FILE]
 ```
 
-Writes the pin of a published mirror into the shared manifest. The dataset must be published and name one Zenodo record in the source note; a description that names none, or several, is refused. Every installed dataset of that record is checked against the mirror as `fwl-io check-mirrors` checks a pin; one that the mirror serves gets `dataverse = "<doi>"` written after the `zenodo` line of its table (an edit that would change anything but that pin is refused) when the manifest file declares it (`PINNED`, with the pin it replaces when the dataset had another one), and otherwise a line with the pin to add in the package that declares it. A dataset the mirror does not serve is a `FAIL` line and exit 1; so is a dataset that could not be checked because a server did not answer, and an installed manifest left out of discovery, since its datasets were not seen. Pins are written only when the exit is 0: after a `FAIL`, or when one pin cannot be written, the file stays as it was and each pin that waits is a `NOT PINNED` line. When a pin was written, a later one failed and the file could not be put back, a `FAIL` line says so and each pin is a `CHECK` line, since it can be in the file. It needs no token, makes no Dataverse changes and does not commit: the edit is yours to commit. `--manifest FILE` edits another manifest file in place of the shared one.
+Writes the DOI of a published Dataverse mirror into the shared manifest. Use `--manifest FILE` to edit another manifest. The command needs no token, leaves Dataverse unchanged and makes no commit.
+
+The source note must name exactly one Zenodo record. The command checks every installed dataset of that record against the mirror as `check-mirrors` does.
+
+- For a dataset in the selected file, `PINNED` reports the pin and any DOI it replaces. The command writes `dataverse = "<doi>"` after the `zenodo` line and refuses unrelated edits.
+- For a dataset in another package, the output gives the pin to add there.
+- A missing file, an unsuccessful check or an excluded manifest gives `FAIL` and exit 1.
+
+A successful edit exits 0. On failure, the command leaves the manifest unchanged or restores it and marks pending pins `NOT PINNED`. If restoration fails, it reports `FAIL` and marks each pin `CHECK`. Inspect the file before you commit it.
 
 ## fwl-io check-mirrors
 
@@ -331,13 +365,40 @@ Writes the pin of a published mirror into the shared manifest. The dataset must 
 fwl-io check-mirrors [--dataverse-url URL] [--timeout SECONDS]
 ```
 
-Checks every dataset with a `dataverse` pin in the installed manifests. The pinned DOI must name a released Dataverse dataset whose description carries the note every mirror has, "Mirror of Zenodo deposit <doi>" with the dataset's Zenodo DOI, and which holds every file of the registry once, unrestricted and with no embargo that ends after today (`dataFile.embargo.dateAvailable`; DataverseNL refuses such a download with HTTP 403; an embargo date that cannot be read counts as one that blocks): with the registry checksum where the server uses the same algorithm, otherwise with the file size of the Zenodo record (DataverseNL stores SHA-1, the registries MD5). A same-size change of content passes this check; the fetch still verifies each downloaded file against the registry. The command reads only published data and needs no token, and it reads each Zenodo record once, also when that read fails. Each pin is read from the Dataverse server of its DOI: the prefix 10.34894 is DataverseNL, and any other DOI is looked up through the doi.org handle API, whose landing page names the server (scheme, host and port); one client serves each server. A DOI that doi.org does not know, or an answer with no landing page, is a FAIL; a doi.org outage leaves the pin UNREACHABLE, and a certificate failure there is retried like the other reads. `--dataverse-url` reads every pin from the one server it names.
+Checks every `dataverse` pin in the installed manifests. The command reads only published data and needs no token. It reads each Zenodo record once, even if the request fails.
+
+The DOI must identify a released dataset with the source note `Mirror of Zenodo deposit <doi>` for the pinned Zenodo DOI. Each registry file must meet these conditions.
+
+- It occurs exactly once and has no access restriction.
+- Its embargo ends today or earlier, if present. An unreadable `dataFile.embargo.dateAvailable` blocks the file. DataverseNL refuses an embargoed download with HTTP 403.
+- Its checksum matches the registry when the algorithms agree. Otherwise its size must match the Zenodo record. For example, DataverseNL uses SHA-1 and a registry can use MD5.
+
+A change that preserves file size can pass a size check. The fetcher verifies each download against the registry checksum.
+
+The prefix `10.34894` selects DataverseNL. For other DOIs, the doi.org handle API supplies the landing page. Its scheme, host and port select the server. One client serves each server. Use `--dataverse-url` to select one server for all pins.
+
+An unknown DOI or missing landing page gives `FAIL`. A doi.org outage gives `UNREACHABLE`. Certificate failures follow the retry rule below.
 
 The command prints and flushes one line per pin as soon as the check ends. `PASS` means the mirror serves the dataset, `FAIL` names a fault, and `UNREACHABLE` means a transient error prevented the check. The summary gives the counts and lists datasets without a pin. A manifest left out of discovery gets a `FAIL` line with `MANIFEST FAILED TO LOAD` or `MANIFEST NOT USED`.
 
 `--timeout` sets a single time limit for all pin checks in whole seconds (default 1800, or 30 minutes). The timer starts after the manifests load and includes requests and retry waits. When the limit ends before every pin has a result, the command writes a timeout message to stderr, prints `UNCHECKED` for the interrupted pin and each remaining pin, and exits 124. The output retains manifest errors, warnings and datasets without a pin, but has no line with the counts. Exit 124 takes precedence over 1, 3 and 4: a run that printed a `FAIL` line before the limit also exits 124.
 
-A transient reason is, from either server, an HTTP 408, 429 or 5xx other than 501 and 505, a lost connection, a timeout, or a cut body; from DataverseNL also the bot-check page or another HTML page in place of the API answer, and from Zenodo a non-JSON body. A certificate failure on either read is tried again up to twice, 30 s apart: a pin served after such a retry is listed with a WARNING line, and one that fails on every attempt is a FAIL. Once a host has failed every attempt, later reads of it in the same run are tried once, without the waits, and their WARNING line says so. A pin may be written with or without a `doi:` prefix. Any other failure makes the pin a FAIL. Unless the command times out, exit is 1 when a pin is wrong, a manifest is left out, no pin was checked or offline mode is active, 4 when no pin is wrong and none could be read, 3 when no pin is wrong, some could not be read and the rest are served, and 0 when every pin is served. The weekly nightly runs `fwl-io check-mirrors` as its own step: a wrong pin (exit 1), a run in which no pin could be read (exit 4) and a run that timed out (exit 124) fail the job, and pins that could not be read while the rest are served (exit 3) leave a warning on the run and in the step summary while the job passes.
+The following failures are transient.
+
+- Either server returns HTTP 408, 429 or 5xx except 501 and 505.
+- The connection drops, the request times out or the response ends early.
+- DataverseNL returns HTML, including a bot check, instead of an API response.
+- Zenodo returns a response that is not JSON.
+
+A certificate failure allows two retries, 30 seconds apart. A successful retry gives a `WARNING`. If all attempts fail, the pin gets `FAIL`. Further requests to that host in the same run get one attempt without a wait. The warning records this. Other failures give `FAIL`. A pin can include the `doi:` prefix.
+
+| Exit status | Meaning | Weekly nightly |
+| --- | --- | --- |
+| 124 | The overall time limit expired. | Fail |
+| 1 | A wrong pin, an excluded manifest, no checks or offline mode. | Fail |
+| 4 | No pin is wrong but none could be read. | Fail |
+| 3 | Some pins could not be read and the rest passed. | Pass with a warning in the run and step summary |
+| 0 | All pins passed. | Pass |
 
 ## fwl-io --version
 

@@ -36,9 +36,9 @@ Use `fwl-io check` to inspect a model's data without downloading replacements. A
 
 ## Atomic placement, distinct failure classes
 
-Every write is staged on the destination filesystem and moved into place with an atomic rename. Network or checksum failures raise a download error listing every mirror attempt; local problems (read-only tree, full disk) raise their own OSError.
+The fetcher stages files on the destination filesystem. An atomic rename puts each complete file in place, so an interrupted download cannot expose a partial file.
 
-*Why*: interrupted jobs must never leave half-written files that later runs trust, and a permissions problem on the data root must not masquerade as a network problem, which sends the user debugging the wrong thing.
+A download error lists the mirror attempts that failed because of network or checksum problems. A local placement error raises `OSError`. For example, check the permissions on the data root or the free disk space before you try another mirror.
 
 ## Known limitations
 

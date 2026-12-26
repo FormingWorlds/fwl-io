@@ -44,13 +44,21 @@ Before another upload, the client checks whether the file arrived. For a new dra
 
 A draft created with **publish** unchecked stays private until it is published. Run the **Publish an existing Dataverse draft** GitHub Actions workflow, supplying the draft's persistent id (the DOI printed by the mirror run, with a `doi:` prefix, for example `doi:10.34894/XXXXXX`). It only publishes; it never creates a dataset, so it cannot mint a duplicate one. After publication, add the DOI to the manifest as in [step 4 of Running the mirror](#running-the-mirror). If the dataset is not RELEASED after its publish request, the run stops with an error saying the publish was not confirmed: check the dataset's state on DataverseNL before running it again.
 
-**The check before a publish.** The mirror writes one line into the description of the draft, the source note:
+**Before publication.** The mirror adds the following source note to the draft description.
 
 ```text
 Mirror of Zenodo deposit 10.5281/zenodo.<record-id>. Zenodo is the primary source.
 ```
 
-Do not edit or remove that line in a draft. Before it publishes, the run reads the description, takes every DOI that follows the words "Mirror of Zenodo deposit", and reads that record from Zenodo. It publishes only when the description names exactly one DOI in this way, Zenodo serves it as a version record, and the record is an accepted record of a community of the framework ([the rule](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)). Each other case stops the run with its own message, and nothing is published. Only a draft is published: a dataset that is published already gives "already published" before this check, and a dataset in another state (deaccessioned, or a reply without a state) is refused with the state that was found. The check reads the description of the draft, not its files.
+Keep that line intact. The command checks the dataset state first. It reports `already published` for a published dataset. It refuses any other state except draft, including a deaccessioned dataset or a reply without a state.
+
+For a draft, the command reads the description and checks the following conditions before it publishes.
+
+1. Exactly one DOI follows the words “Mirror of Zenodo deposit”.
+2. Zenodo serves that DOI as a version record.
+3. A [community of the framework](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo) has accepted the record.
+
+If any check fails, the command reports the reason and stops. This check covers the description only. Inspect the files separately.
 
 ## What the mirror does
 
