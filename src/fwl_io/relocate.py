@@ -43,6 +43,7 @@ from pathlib import Path, PurePosixPath
 
 from fwl_io.fetch import _hash_matches
 from fwl_io.fs_guard import (
+    _fs_is_case_insensitive,
     _inside,
     _is_directory,
     _is_regular_file,
@@ -50,6 +51,7 @@ from fwl_io.fs_guard import (
     _open_or_make_dir_below,
     _platform_gap,
     _probe_dir_below,
+    _same_entry,
 )
 from fwl_io.manifest import Dataset, ProviderError, _discover_all
 from fwl_io.paths import resolve_data_root
@@ -283,6 +285,8 @@ def _compare_legacy(directory: Path, registry: dict[str, str], root: Path) -> tu
     intact, other, linked = _held(directory, registry, root)
     missing = registry.keys() - intact - other - linked
     links = {name for name in other if (directory / name).is_symlink()}
+    known = {PurePosixPath(name).as_posix() for name in registry}
+    aliases = {name.casefold(): name for name in known} if _fs_is_case_insensitive(root) else {}
     extra = set()
     pending = [directory] if _way(root, directory) == _PLAIN else []
     while pending:
@@ -291,11 +295,14 @@ def _compare_legacy(directory: Path, registry: dict[str, str], root: Path) -> tu
                 pending.append(path)
                 continue
             name = path.relative_to(directory).as_posix()
-            if name not in registry:
+            if name in known:
+                continue
+            alias = aliases.get(name.casefold())
+            if alias is None or not _same_entry(path, directory / alias):
                 extra.add(name)
 
     groups = (
-        ('behind a symlinked directory', linked),
+        ('parent is a symlink or not a directory', linked),
         ('symlink', links),
         ('files differ', other - links),
         ('missing', missing),
