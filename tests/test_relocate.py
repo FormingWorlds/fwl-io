@@ -327,16 +327,21 @@ def test_relocate_counts_a_second_hard_link_as_extra(tmp_path, monkeypatch):
     assert not report.redundant and 'extra: other' in report.entries[0].detail
 
 
-def test_relocate_rejects_a_directory_at_a_file_path(tmp_path, monkeypatch):
-    """A directory cannot be a file with the wrong checksum."""
+@pytest.mark.parametrize('kind', ['directory', 'fifo'])
+def test_relocate_reports_nonregular_entries_once(tmp_path, monkeypatch, kind):
+    """Classify a directory or pipe separately from a checksum mismatch."""
     _install_manifest(monkeypatch, tmp_path)
     root = tmp_path / 'data'
     _populate(root / TARGET)
     _populate(root / LEGACY, names=['BHAC15_tracks.dat'])
-    (root / LEGACY / 'notes.txt').mkdir()
+    path = root / LEGACY / 'notes.txt'
+    if kind == 'directory':
+        path.mkdir()
+    else:
+        os.mkfifo(path)
     report = plan_relocations(data_root=root)
     assert report.entries[0].state == UNRESOLVABLE
-    assert 'not a regular file: notes.txt' in report.entries[0].detail
+    assert report.entries[0].detail.endswith('not a regular file: notes.txt; left alone')
     assert 'files differ' not in report.summary()
 
 
