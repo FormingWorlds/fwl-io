@@ -485,10 +485,8 @@ class Fetcher:
         tmp_dir = Path(tempfile.mkdtemp(dir=staging))
         try:
             got, used_mirror = self._retrieve_from_mirrors(fname, known_hash, tmp_dir)
-            # Placement is outside the retrieval: a local failure (read-only
-            # tree, full disk) raises its own OSError, never a DownloadError.
-            # Pooch creates a private file. Sample ordinary file permissions
-            # beside it without changing the process mask or copying the data.
+            # Sample ordinary permissions beside the private download. Local
+            # placement errors propagate separately from mirror failures.
             probe = tmp_dir / ('.mode' if Path(got).name != '.mode' else '.mode2')
             probe.touch(mode=0o666, exist_ok=False)
             os.chmod(got, probe.stat().st_mode & 0o666)
