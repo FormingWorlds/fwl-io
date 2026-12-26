@@ -61,6 +61,7 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
@@ -400,7 +401,9 @@ class Fetcher:
         cache_file = cache_root / self.rel_dir / fname
         if not cache_file.is_file() or not _hash_matches(cache_file, known_hash):
             return None
-        with tempfile.TemporaryDirectory(dir=self._staging_dir()) as staging:
+        with tempfile.TemporaryDirectory(
+            dir=self._staging_dir(), ignore_cleanup_errors=True
+        ) as staging:
             tmp_path = Path(staging) / 'data'
             shutil.copyfile(cache_file, tmp_path)
             self._place(tmp_path, target)
@@ -487,9 +490,15 @@ class Fetcher:
             got, used_mirror = self._retrieve_from_mirrors(fname, known_hash, tmp_dir)
             # Sample ordinary permissions beside the private download. Local
             # placement errors propagate separately from mirror failures.
-            probe = tmp_dir / ('.mode' if Path(got).name != '.mode' else '.mode2')
-            probe.touch(mode=0o666, exist_ok=False)
-            os.chmod(got, probe.stat().st_mode & 0o666)
+            probe = tmp_dir / uuid.uuid4().hex
+            with probe.open('xb') as fh:
+                try:
+                    os.chmod(got, os.fstat(fh.fileno()).st_mode & 0o666)
+                except OSError:
+                    # Some mounts allow creation but reject permission changes.
+                    with open(got, 'rb') as source:
+                        shutil.copyfileobj(source, fh)
+                    got = str(probe)
             self._place(got, target)
             self._sources[fname] = used_mirror
             return target
@@ -806,11 +815,14 @@ class Fetcher:
         payload = json.dumps(record, indent=2, sort_keys=True) + '\n'
         try:
             self.target_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=self.target_dir, prefix='.fwl-io-stamp-') as tmp:
-                tmp_path = Path(tmp) / _STAMP_FILENAME
-                with tmp_path.open('x', encoding='utf-8') as fh:
+            tmp_path = self.target_dir / f'.fwl-io-stamp-{uuid.uuid4().hex}.tmp'
+            fh = tmp_path.open('x', encoding='utf-8')
+            try:
+                with fh:
                     fh.write(payload)
                 os.replace(tmp_path, stamp)
+            finally:
+                tmp_path.unlink(missing_ok=True)
         except OSError as exc:
             log.warning('could not write provenance stamp %s: %s', stamp, exc)
 
