@@ -164,8 +164,14 @@ def test_download_on_a_mount_without_chmod(sample_files, tmp_path, monkeypatch):
 def test_download_propagates_disk_errors(sample_files, tmp_path, monkeypatch):
     """A disk error during permission changes must stop publication."""
     base_url, registry = sample_files
-    monkeypatch.setattr(os, 'chmod', Mock(side_effect=OSError(errno.EIO, 'disk error')))
+    sample = tmp_path / 'sample'
+    sample.write_bytes(b'0.1 0.2 0.3\n')
+    sample.chmod(0o700)
     fetcher = _fetcher(base_url, registry, tmp_path)
+    monkeypatch.setattr(
+        fetcher, '_retrieve_from_mirrors', Mock(return_value=(str(sample), base_url))
+    )
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=OSError(errno.EIO, 'disk error')))
     with pytest.raises(OSError, match='disk error'):
         fetcher.fetch('alpha.dat')
     assert not (fetcher.target_dir / 'alpha.dat').exists()
