@@ -232,14 +232,16 @@ def _cmd_prune(args: argparse.Namespace) -> int:
 
     plan = plan_prune(data_root=args.data_root)
     print(plan.summary())
-    if not args.delete:
-        print('dry run: nothing was deleted; pass --delete to remove the superseded versions')
-        return 0 if plan.ok else 1
-    refusal = _delete_unsupported() or plan.deletion_refusal(
+    refusal = plan.deletion_refusal(
         include_orphans=args.include_orphans,
         include_unknown_files=args.include_unknown_files,
         allow_empty_reference_set=args.allow_empty_reference_set,
     )
+    if not args.delete:
+        advice = refusal or 'pass --delete to remove the selected versions'
+        print(f'dry run: nothing was deleted; {advice}')
+        return 0 if plan.ok else 1
+    refusal = _delete_unsupported() or refusal
     if refusal is not None:
         print(f'fwl-io: not deleting anything, {refusal}', file=sys.stderr)
         return 1
@@ -250,7 +252,7 @@ def _cmd_prune(args: argparse.Namespace) -> int:
     total = sum(c.size for c in targets)
     print(f'\nabout to delete {len(targets)} version directory(ies), {human_bytes(total)}:')
     for c in sorted(targets, key=lambda c: c.rel):
-        print(f'  {c.rel}  ({c.state}, {human_bytes(c.size)})')
+        print(c.summary())
     print(f'\n{SHARED_TREE_WARNING}\n')
     if not args.yes:
         try:

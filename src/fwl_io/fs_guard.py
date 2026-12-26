@@ -175,24 +175,26 @@ def _fs_is_case_insensitive(root: Path, *, may_write: bool = False) -> bool:
     return False
 
 
-def _leaf_problem(
+def _inspect_leaf(
     path: Path,
     *,
     stamp_filename: str,
     version_pattern: re.Pattern[str],
     known: set[str],
-    unknown: set[str],
-) -> str | None:
-    """Why ``path`` is not a plain leaf directory, or ``None`` if it is.
+    case_insensitive: bool,
+) -> tuple[str | None, tuple[str, ...]]:
+    """Return an obstacle to deletion or the complete list of unknown paths.
 
     A leaf holds nothing a caller would need to descend into further: no
     stamp file below its own top level (``stamp_filename``), no nested entry
     matching ``version_pattern`` (a further version directory this call did
     not expect), and no subdirectory on another filesystem, which ``rmtree``
     or a move would otherwise empty. Names are checked before descending, and
-    anything unreadable fails closed. Collect names outside the stamp in
-    ``unknown``. Links do not count as ordinary dataset files.
+    anything unreadable fails closed. Links do not count as ordinary dataset files.
     """
+    known = known | {stamp_filename}
+    aliases = {name.casefold(): name for name in known} if case_insensitive else {}
+    unknown: set[str] = set()
     unreadable = False
 
     def _fail(_exc: OSError) -> None:
@@ -202,37 +204,41 @@ def _leaf_problem(
     try:
         device = os.lstat(path).st_dev
     except OSError:
-        return 'cannot be fully read'
+        return 'cannot be fully read', ()
     for dirpath, dirnames, filenames in os.walk(path, followlinks=False, onerror=_fail):
         current = Path(dirpath)
         if current != path and stamp_filename in filenames:
-            return 'contains a nested stamp'
+            return 'contains a nested stamp', ()
         if any(version_pattern.fullmatch(d) for d in dirnames):
-            return 'contains a nested version'
+            return 'contains a nested version', ()
         for name in filenames:
             entry = current / name
             rel = entry.relative_to(path).as_posix()
-            if rel == stamp_filename:
-                continue
             try:
-                if rel not in known or not stat.S_ISREG(entry.lstat().st_mode):
+                if not stat.S_ISREG(entry.lstat().st_mode):
                     unknown.add(rel)
+                elif rel not in known:
+                    alias = aliases.get(rel.casefold())
+                    if alias is None or not _same_entry(entry, path / alias):
+                        unknown.add(rel)
             except OSError:
-                return 'cannot be fully read'
+                return 'cannot be fully read', ()
         keep = []
         for name in dirnames:
             try:
                 st = os.lstat(current / name)
             except OSError:
-                return 'cannot be fully read'
+                return 'cannot be fully read', ()
             if stat.S_ISLNK(st.st_mode):
                 unknown.add((current / name).relative_to(path).as_posix())
                 continue
             if st.st_dev != device:
-                return 'contains a mount point'
+                return 'contains a mount point', ()
             keep.append(name)
         dirnames[:] = keep
-    return 'cannot be fully read' if unreadable else None
+    if unreadable:
+        return 'cannot be fully read', ()
+    return None, tuple(sorted(unknown))
 
 
 def _missing_access(path: Path) -> str | None:

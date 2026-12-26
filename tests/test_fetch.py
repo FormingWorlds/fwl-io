@@ -1682,3 +1682,42 @@ def test_is_fetched_follows_the_extracted_tree_of_an_archive(http_server, tmp_pa
     assert fetcher.is_fetched()
     (tmp_path / VERSIONED / 'nested' / 'm1p0.txt').unlink()
     assert not fetcher.is_fetched()
+
+
+def test_archive_stamp_ignores_files_added_at_placement(http_server, tmp_path, monkeypatch):
+    """Only members of the extracted archive belong in the stamp."""
+    base_url, root = http_server
+    registry = _serve_archive(root, 'tracks.tar', ARCHIVE_MEMBERS, 'tar')
+    fetcher = _archive_fetcher(base_url, registry, tmp_path, 'tar')
+    place = fetcher._place_tree
+
+    def add_notes(source, destination):
+        """Add a file once the extracted tree is visible."""
+        place(source, destination)
+        (destination / 'notes').write_bytes(b'keep')
+
+    monkeypatch.setattr(fetcher, '_place_tree', add_notes)
+    fetcher.fetch_all()
+    assert (fetcher.target_dir / 'notes').read_bytes() == b'keep'
+    assert fetcher.recorded_members() == sorted(name for name, _ in ARCHIVE_MEMBERS)
+
+
+@pytest.mark.parametrize('name', ['absolute', 'parent', 'stamp'])
+def test_cache_requires_relative_archive_paths(http_server, tmp_path, monkeypatch, name):
+    """A stamp cannot direct a copy to an absolute path, a parent or the stamp itself."""
+    base_url, root = http_server
+    registry = _serve_archive(root, 'tracks.tar', ARCHIVE_MEMBERS, 'tar')
+    cache = tmp_path / 'cache'
+    _archive_fetcher(base_url, registry, cache, 'tar').fetch_all()
+    directory = cache / VERSIONED
+    stamp = directory / '.fwl-io.json'
+    member = {
+        'absolute': str(directory / 'm0p1.txt'),
+        'parent': 'nested/../m0p1.txt',
+        'stamp': stamp.name,
+    }[name]
+    stamp.write_text(json.dumps(dict(json.loads(stamp.read_text()), members=[member])))
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+    with pytest.raises(OfflineDataError):
+        _archive_fetcher(base_url, registry, tmp_path / 'data', 'tar').fetch_all(offline=True)
+    assert (directory / 'm0p1.txt').read_bytes() == b'0.1\n'

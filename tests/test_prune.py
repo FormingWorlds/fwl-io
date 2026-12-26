@@ -14,10 +14,12 @@ manifest loader runs against it.
 from __future__ import annotations
 
 import builtins
+import hashlib
 import json
 import os
 import shutil
 import stat
+import zipfile
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -163,7 +165,9 @@ def test_prune_lists_unknown_files_and_requires_separate_consent(
     args = ['prune', '--data-root', str(root)]
     assert main(args) == 0
     text = capsys.readouterr().out
-    assert 'local/notes.txt' in text and 'other' in text
+    assert "  'local/notes.txt'\n  'other'" in text
+    if which == 'superseded':
+        assert '--include-unknown-files' in text
     assert 'private' not in text and 'data.dat' not in text
     args += ['--delete', '--yes']
     if which == 'orphaned':
@@ -173,6 +177,8 @@ def test_prune_lists_unknown_files_and_requires_separate_consent(
     assert (folder / 'local/notes.txt').read_bytes() == b'notes'
     assert dirs['superseded'].exists()
     assert main([*args, '--include-unknown-files']) == 0
+    confirmation = capsys.readouterr().out.split('about to delete', 1)[1].split('WARNING:')[0]
+    assert "  'local/notes.txt'\n  'other'" in confirmation
     assert not folder.exists()
     assert (dirs['referenced'] / 'private').read_bytes() == b'private'
 
@@ -252,6 +258,122 @@ def test_prune_rechecks_files_after_the_lock_scan(tmp_path, monkeypatch):
     result = prune_versions(data_root=root, delete=True, include_unknown_files=True)
     assert not result.ok and 'new.csv' in result.summary()
     assert (folder / 'new.csv').read_bytes() == b'keep'
+
+
+def test_archive_cache_does_not_register_user_files(tmp_path, monkeypatch):
+    """Only extracted members belong to the version, even after a cache copy."""
+    from fwl_io import create_fetcher
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    cache = tmp_path / 'cache'
+    root = tmp_path / 'data'
+    folder = Path(SUBDIR) / f'r{OLD_RECID}'
+    source = tmp_path / 'packed' / folder / 'tables.zip'
+    source.parent.mkdir(parents=True)
+    with zipfile.ZipFile(source, 'w') as archive:
+        archive.writestr('nested/data.dat', b'data')
+    registry = {source.name: 'sha256:' + hashlib.sha256(source.read_bytes()).hexdigest()}
+
+    def fetch(destination):
+        """Populate a private tree from the selected cache."""
+        return create_fetcher(
+            subdir=SUBDIR,
+            registry=registry,
+            data_root=destination,
+            extract='zip',
+            zenodo=f'10.5281/zenodo.{OLD_RECID}',
+        ).fetch_all(offline=True)
+
+    monkeypatch.setenv('FWL_DATA_CACHE', str(tmp_path / 'packed'))
+    fetch(cache)
+    (cache / folder / 'notes').write_bytes(b'private')
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+    paths = fetch(root)
+    stamp = json.loads((root / folder / _STAMP_FILENAME).read_text())
+    assert stamp['members'] == ['nested/data.dat']
+    assert paths == [root / folder / 'nested/data.dat']
+    assert not (root / folder / 'notes').exists()
+    assert prune_versions(data_root=root, delete=True).removed
+    assert (cache / folder / 'notes').read_bytes() == b'private'
+
+
+def test_prune_checks_staged_names_before_deletion(tmp_path, monkeypatch):
+    """A user file that arrives with the rename must go back with its directory."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    rename = os.rename
+
+    def insert_at_move(src, dst, **kwargs):
+        """Add a file after the last inspection of the original path."""
+        if src == folder.name:
+            (folder / 'late.csv').write_bytes(b'keep')
+        return rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, 'rename', insert_at_move)
+    result = prune_versions(data_root=root, delete=True, include_unknown_files=True)
+    assert (folder / 'late.csv').read_bytes() == b'keep'
+    assert not result.ok and 'late.csv' in result.summary()
+    assert (folder / 'data.dat').read_bytes() == _SUPERSEDED_BYTES
+
+
+def test_prune_lock_taken_during_final_walk(tmp_path, monkeypatch):
+    """A fetch can acquire a lock while prune inspects a large tree."""
+    import fwl_io.prune as prune
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    candidate = plan_prune(data_root=root).superseded[0]
+    lock = FileLock(str(root / _LOCK_DIRNAME / 'during.lock'))
+    inspect = prune._inspect_version
+
+    def inspect_and_lock(*args, **kwargs):
+        """Start the fetch before the last directory walk ends."""
+        result = inspect(*args, **kwargs)
+        if not lock.is_locked:
+            lock.acquire(timeout=0)
+        return result
+
+    monkeypatch.setattr(prune, '_inspect_version', inspect_and_lock)
+    try:
+        result = _remove_one(candidate, root, set())
+        assert lock.is_locked
+        assert result.state == REFUSED and 'lock' in result.detail
+        assert folder.is_dir()
+    finally:
+        lock.release()
+
+
+def test_prune_matches_regular_files_by_full_relative_name(tmp_path, monkeypatch):
+    """Neither a link nor a namesake in a subfolder matches the stamped file."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    dirs = _make_tree(root)
+    folder = dirs['superseded']
+    (folder / 'other').mkdir()
+    (folder / 'data.dat').rename(folder / 'other/data.dat')
+    (folder / 'data.dat').symlink_to(dirs['referenced'] / 'data.dat')
+    plan = plan_prune(data_root=root)
+    assert plan.superseded[0].unknown_files == ('data.dat', 'other/data.dat')
+    assert not apply_prune(plan, data_root=root).ok
+    assert (folder / 'other/data.dat').read_bytes() == _SUPERSEDED_BYTES
+
+
+def test_approval_excludes_unplanned_unknown_files(tmp_path, monkeypatch):
+    """An extra file in a newer candidate cannot block an unrelated approved removal."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    dirs = _make_tree(root)
+    (dirs['orphaned'] / 'extra').write_bytes(b'keep')
+    plan = plan_prune(data_root=root)
+    late = _stamped_version(root, SUBDIR, '12345678')
+    (late / 'other').write_bytes(b'keep')
+    result = apply_prune(plan, data_root=root)
+    assert result.ok and not dirs['superseded'].exists()
+    assert (late / 'other').read_bytes() == b'keep'
+    assert (dirs['orphaned'] / 'extra').read_bytes() == b'keep'
+    assert late not in {c.path for c in result.candidates}
 
 
 def test_prune_rechecks_files_before_move(tmp_path, monkeypatch):
@@ -3117,3 +3239,37 @@ def test_a_failing_close_does_not_escape_the_lock_probe(tmp_path, monkeypatch):
 
     assert prune_mod._lock_scan(root, lock_dirname=_LOCK_DIRNAME) == (None, ())
     assert closed
+
+
+@pytest.mark.parametrize('name', ['./data.dat', 'Grid//./table', 'DATA.DAT'])
+def test_prune_recognises_equivalent_stamp_paths(tmp_path, monkeypatch, name):
+    """Match normalised paths and respect the filesystem's case rules."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    if name.startswith('Grid'):
+        (folder / 'Grid').mkdir()
+        (folder / 'data.dat').rename(folder / 'Grid/table')
+    stamp = folder / _STAMP_FILENAME
+    record = json.loads(stamp.read_text())
+    record['files'] = {name: record['files']['data.dat']}
+    stamp.write_text(json.dumps(record))
+    if (folder / _STAMP_FILENAME.upper()).exists():
+        stamp.rename(folder / _STAMP_FILENAME.upper())
+    expected = () if (folder / name).is_file() else ('data.dat',)
+    assert plan_prune(data_root=root).superseded[0].unknown_files == expected
+
+
+def test_prune_reports_lock_once_and_keeps_plan_on_refusal(tmp_path, monkeypatch):
+    """Only apply can refuse an existing plan, and it preserves the shown entries."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    _make_tree(root)
+    plan = plan_prune(data_root=root)
+    _stamped_version(root, SUBDIR, '12345678')
+    with FileLock(str(root / _LOCK_DIRNAME / 'held.lock'), timeout=0):
+        result = apply_prune(plan, data_root=root)
+        assert not result.ok and result.candidates == plan.candidates
+        direct = prune_versions(data_root=root, delete=True)
+        assert not direct.ok and direct.summary().count('a fetch lock is held') == 1
+        assert 'at apply time' not in direct.summary()
