@@ -16,16 +16,20 @@ The model depends on fwl-io, never on PROTEUS. `zenodo-get` and `osfclient` can 
 
 ## 2. Write the model's manifest
 
-Add a manifest file inside the package, for example `src/mors/data/manifest.toml`, declaring every dataset the model downloads today. Migration is the moment a model's data paths change: declare each dataset at its place in the [FWL_DATA target layout](../Explanations/manifests.md#the-fwl_data-layout), not at the legacy location the model used before:
+Run `fwl-io list` first. Use the existing key for shared data. Ask the owner to include your model in `required_by` where necessary. If two providers claim the same location, discovery excludes both manifests.
+
+Put model-specific data in `src/mors/data/manifest.toml` for this example. Replace the illustrative key and DOI with your own. Use a published Zenodo **version** DOI. A concept DOI or a link to another service cannot supply the registry.
 
 ```toml
-[star.tracks.spada_2013]
-name = "Spada et al. (2013) stellar evolution tracks"
-zenodo = "10.5281/zenodo.1234567"
+[interior.melting_curves.example]
+name = "Example melting curves"
+zenodo = "10.5281/zenodo.15728072"
 required_by = ["mors"]
 ```
 
-The dotted key is the dataset location below `FWL_DATA`, so this table places the tracks in `star/tracks/spada_2013/r<record-id>`, the version directory named for its Zenodo record.
+The example uses a small melting curve record to test retrieval. Choose the dataset that your model needs before you run it.
+
+The [layout](../Explanations/manifests.md#the-fwl_data-layout) puts the files in `interior/melting_curves/example/r<record-id>`. For relocation of existing plain files, propose a mapping in `src/fwl_io/data/legacy_layout.toml` and check its path against the documented layout.
 
 ## 3. Generate and commit the registries
 
@@ -44,7 +48,7 @@ In the model's `pyproject.toml`:
 mors = "mors.data:manifest_path"
 ```
 
-where `mors/data/__init__.py` provides:
+Define the function in `src/mors/data/__init__.py`.
 
 ```python
 from pathlib import Path
@@ -62,33 +66,37 @@ The manifest and registries must be included in the package's data, or fetching 
 mors = ["data/*.toml", "data/*.registry.txt"]
 ```
 
-## 6. Replace the download calls
+Reinstall the package after an entry point change. Run these commands in the model repository.
 
-Where the model previously ran its own download logic:
+```bash
+pip install -e .
+fwl-io list
+```
+
+Check for your provider and key. Set [FWL_DATA](../Reference/environment.md) before the fetch.
+
+## 6. Pass the paths to the reader
 
 ```python
 from fwl_io import fetch_for
 
-fetch_for('mors')                      # everything the model requires
+datasets = fetch_for('mors')
+for path in datasets['interior.melting_curves.example']:
+    print(path)
 ```
 
-or, for one dataset with direct control:
+The dictionary maps each key to a list of paths. An empty dictionary means no dataset matched. Replace hardcoded paths in your model with these paths. For a single key, load the fetcher from the manifest so the version, mirror and archive settings follow the declaration.
 
 ```python
-import importlib.resources
+from fwl_io.manifest import fetcher_for_key
 
-from fwl_io import create_fetcher
-
-tracks = create_fetcher(
-    subdir='star/tracks/spada_2013',
-    zenodo='10.5281/zenodo.1234567',
-    registry=importlib.resources.files('mors.data') / 'star.tracks.spada_2013.registry.txt',
-)
-tracks.fetch('track_0100.dat')
+paths = fetcher_for_key('interior.melting_curves.example').fetch_all()
 ```
 
-Then delete the model's own download module.
+Remove the model's download code once every reader uses the returned paths.
 
 ## 7. Keep tests offline
 
-PR-tier tests must not hit the network. Point the fetcher at local fixtures with `base_urls` and a temporary `data_root`, or pre-populate a temporary tree and run with `FWL_IO_OFFLINE=1`. See the fwl-io test suite for the local-server pattern.
+For an isolated HTTP fixture use `create_fetcher` with a temporary `data_root` and local HTTP URLs in `base_urls`. Omit both repository DOIs to avoid a remote fallback. See `tests/test_fetch.py` in fwl-io.
+
+To test a manifest without network access, populate the version folder below a temporary data root first. Include the stamp for extracted archives. Set `FWL_IO_OFFLINE=1` for the test.

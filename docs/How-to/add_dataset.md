@@ -1,14 +1,12 @@
 # Add a dataset
 
-Follow these steps to make a new dataset fetchable through fwl-io. The commands of steps 1, 3 and 4 need fwl-io installed ([Installation](installation.md)); none of them needs a token. The tutorial [Add a dataset, step by step](../Tutorials/add_dataset_walkthrough.md) runs the same steps on a small real record, with the output of each command.
+A manifest lists the datasets a model uses. Several models can share a dataset through the manifest in fwl-io. A registry lists the expected files and checksums for one dataset.
+
+Start with [Installation](installation.md). The [tutorial](../Tutorials/add_dataset_walkthrough.md) shows how to register a dataset and test it locally. A maintainer can also make a second copy, called a mirror, on DataverseNL. A draft is a copy that awaits publication.
 
 ## 1. Bring the files into the PROTEUS Framework community on Zenodo
 
-A dataset of the framework is an accepted record of one of two Zenodo communities: the [PROTEUS Framework community](https://zenodo.org/communities/proteus_framework) (`proteus_framework`) or the PALEOS community (`paleos`). "Accepted" means that a maintainer of the community has accepted the record into it; a record that is submitted and waits is not accepted. fwl-io creates a mirror for no other record, publishes a mirror draft only for such a record, and checks each record of the shared manifest against this rule. A record of the PALEOS community needs no route of this section: open the dataset request with its mirror route when you want a mirror, and go to step 2.
-
-The maintainers of the framework are the curators of the PROTEUS Framework community: a maintainer accepts a record that is submitted to it.
-
-There are four routes into the community. Each one ends with an accepted record and its **version DOI**, of the form `10.5281/zenodo.<record-id>`; steps 2 to 5 below are the same for all of them, except that route B waits for the acceptance before step 3.
+Choose a route to an accepted record in the [PROTEUS Framework](https://zenodo.org/communities/proteus_framework) or [PALEOS](https://zenodo.org/communities/paleos) community. A curator accepts the submission. Record the version DOI, the identifier of this particular deposit. Wait for publication before you use that identifier in steps 2 and 3.
 
 | Route | For whom | Who uploads | What you do on Zenodo |
 | --- | --- | --- | --- |
@@ -27,13 +25,23 @@ Every route has one [dataset request](https://github.com/FormingWorlds/fwl-io/is
 
 | Route | Have ready |
 | --- | --- |
-| Every route | a proposal for the dataset key (step 2 explains it; a maintainer confirms it, or asks for another one, in a comment, so write the manifest after that), the models that read the data, the repository that holds the manifest, a contact (GitHub handle or email address) |
-| A, in the form "A maintainer uploads my data" | a folder on Google Drive, Dropbox or another service, shared so that anyone with the link can read it, with the files and a README (a text file, for example `README.txt`, that describes each file: format, columns, units, source); a list of the files with their sizes, the README too; the title and the description of the record, the licence, the authors with affiliation and ORCID, the DOI of the publication to cite. For a new version, also the version DOI of the version that it replaces. |
+| Every route | Propose a key. Name the models, the repository that holds the manifest and a contact (GitHub handle or email). In the models field, write `none` for data fetched only by key. |
+| A, a maintainer uploads | Give a public download link to a folder with the data and README. For a replacement, include the version DOI of the record it replaces. |
 | B, in the form "I upload the record myself and submit it to the community" | the version DOI, in a comment of the issue, when the record is published |
 | C, the same route in the form | the version DOI of the new version |
 | D, in the form "My record exists on Zenodo; add it to the community", or a mirror alone, "My record is an accepted record; I ask for a mirror" | the version DOI of the record |
 
-For routes B, C and D the record itself must hold the README. A published record without one needs a new version with a README (**New version** on its page); you submit that version, and its version DOI is the one for the request and the manifest. An upload in review (route B) has no such button: add the README to the upload, or ask the maintainer in the issue to add it, before it is accepted.
+For route A, supply these details in the form.
+
+- Give the title, public description and licence.
+- List each author with affiliation and ORCID. Give the DOI of the paper to cite.
+- Give the name and size of each upload. Include the README in the inventory.
+
+For every route, put a README in the deposit. Describe each file's format, columns, units and source. If fwl-io must extract a tar or zip archive, put the README **inside** it. Upload just that archive. A published deposit without a README needs a new version.
+
+Use relative file names without whitespace, backslashes, NUL or `..` components. Registries allow subdirectories. A Dataverse mirror requires top-level names because it would lose the folder names.
+
+For a subset, enter space-separated names in **Files that the dataset uses**. Wait for a maintainer to confirm the proposed key before you write the manifest.
 
 A dataset request counts as a request for a mirror unless its notes say otherwise. The notes are also the place for what is not part of the record: that you ask a maintainer to do steps 2 to 5 for you, that you are not a developer of the model, or that Zenodo did not let you submit. A maintainer answers in the issue. A request is accepted when the fields of its route are complete and the data fits the community; a request that is refused gets the reason there, and you can correct the request in the same issue.
 
@@ -58,13 +66,13 @@ You have an issue with a download link. The names in bold are those of the Zenod
 
 ### Routes B, C and D in steps
 
-1. You upload or submit on Zenodo, as the table of routes says, and open the dataset request with the version DOI (route B: add it in a comment when the record is published).
-2. A maintainer accepts the record on Zenodo. The page of the record then shows the community: that is the test for "accepted". A second test is `fwl-io mirror <version DOI> --collection Proteus_Fr --dry-run`, which writes nothing and needs no token, but downloads every file of the record: it ends with an error that names the communities for a record that is not accepted. When no maintainer answers, or the submission is declined, ask in the issue.
-3. You continue with step 2 below. For routes C and D the record is public before it is accepted, so `fwl-io sync` works at once and you can write the manifest and the registry while you wait. For route B the upload is not public before it is accepted, so `fwl-io sync` cannot read it: wait for the acceptance. The mirror, and the check of a pull request that changes the shared manifest, need the accepted record; a model manifest has no such check.
+1. Submit the record and open the dataset request. For B, wait for acceptance and publication. Add the version DOI to the request in a comment.
+2. For C and D, give the published version DOI in the request. You can prepare the manifest and run sync while community approval is pending.
+3. Before you request a mirror or submit the changes, check that the record page shows the community.
 
 !!! warning "Version DOI, not concept DOI"
 
-    Every Zenodo deposit has two DOIs: the version DOI of each specific deposit and a concept DOI that always resolves to the newest deposit. Manifests must pin the version DOI. `fwl-io sync` rejects concept DOIs, because data that silently updates underneath pinned code is exactly the failure mode fwl-io exists to prevent. Publishing a new version of the data means minting a new version DOI and updating the manifest deliberately: see [Update a dataset or its mirror](update_dataset.md).
+    A version DOI identifies a specific deposit. A concept DOI follows the latest version. `fwl-io sync` rejects a concept DOI. To change the pin, follow [Update a dataset](update_dataset.md).
 
 ## 2. Declare the dataset in a manifest
 
@@ -78,19 +86,21 @@ Add a table for the dataset, with the key of the dataset request (the line `mani
 ```toml
 manifest_schema = 1
 
-[interior.eos.wolf_bower_2018]
-name = "Wolf & Bower (2018) MgSiO3 equation of state"
-zenodo = "10.5281/zenodo.1234567"
-required_by = ["aragog", "zalmoxis", "spider"]
+[interior.melting_curves.wolf_bower_2018]
+name = "Example melting curves"
+zenodo = "10.5281/zenodo.15728072"
+required_by = []
 ```
 
-The root `manifest_schema` names the schema the file is written against. It is optional and worth declaring: it lets fwl-io tell a manifest written for a different schema from a misspelt field, so a load failure names the one that applies instead of offering both. Declaring it also means the manifest has to be updated when the schema number rises, which is the point, since that is when manifests written for the previous number stop loading. The current schema is in the [schema versions](../Explanations/manifests.md#schema-versions) table.
+This key already exists in the shared manifest. Choose a new key and list its consumers in `required_by`. Replace the example DOI with the published version DOI. The optional root field `manifest_schema` identifies the format of the whole file. An unsupported version prevents loading. Check the [schema table](../Explanations/manifests.md#schema-versions) before you change that field.
 
-`name` is a label that `fwl-io list` prints below the key. The dotted key is the location below `FWL_DATA`, so this dataset lands in `interior/eos/wolf_bower_2018/r<record-id>`, the version directory named for its Zenodo record. Choose the key to follow the [target layout](../Explanations/manifests.md#the-fwl_data-layout), using only letters, digits, `_` and `-` per segment, each starting with a letter, digit or `_`. `required_by` lists the models whose `fwl-io fetch <model>` should include this dataset.
+The key determines the folder, here `interior/melting_curves/wolf_bower_2018/r<record-id>`. Follow the [shared layout](../Explanations/manifests.md#the-fwl_data-layout). Its variable names use lowercase ASCII letters, digits and `_`. The parser also accepts uppercase ASCII letters and hyphens, except a leading hyphen. The layout test checks shared paths and relocation entries separately from the parser.
 
-If the deposit is a single archive that consumers expect unpacked, add `extract = "tar"` or `extract = "zip"`; the archive is downloaded, checksum-verified, and unpacked into the dataset directory. See [Archive datasets](../Explanations/manifests.md#archive-datasets).
+`name` labels the dataset in the listing. `required_by` names the models that fetch it by model name.
 
-If the deposit holds files this dataset does not need, add `files = ["name1", "name2"]` to list the ones it does; without the line the fetch takes every file, the README too. The registry then lists only those, and fetch, check and mirror handle only those. See [Partial datasets](../Explanations/manifests.md#partial-datasets).
+- For one archive, set `extract = "tar"` or `extract = "zip"`. See [Archive datasets](../Explanations/manifests.md#archive-datasets).
+- For a subset of a deposit, set `files = ["name1", "name2"]`. Omit `extract`. The registry, fetch and check then cover the selected files. Without a selection the registry includes every file, including a separate README.
+- For a direct mirror, repeat `--file` for each selected name. The manual workflow also needs the list. Neither reads this selection from the manifest. See [Partial datasets](../Explanations/manifests.md#partial-datasets).
 
 ## 3. Generate the registry
 
@@ -98,7 +108,7 @@ If the deposit holds files this dataset does not need, add `files = ["name1", "n
 fwl-io sync path/to/manifest.toml
 ```
 
-This queries the Zenodo record and writes a registry file next to the manifest (`interior.eos.wolf_bower_2018.registry.txt`, the dotted key) containing every file name and checksum. The command needs network access and no token; run it in the root of your clone. Commit the manifest change and the registry file together; the checksums are then reviewed like any other change.
+This queries the Zenodo record and writes a registry file next to the manifest (`interior.melting_curves.wolf_bower_2018.registry.txt`, the dotted key) containing every file name and checksum. The command needs network access and no token; run it in the root of your clone. Commit the manifest change and the registry file together; the checksums are then reviewed like any other change.
 
 ## 4. Mirror to Dataverse (optional but encouraged)
 
@@ -108,8 +118,19 @@ The dataset request of step 1 is also the request for a mirror of the record on 
 dataverse = "10.34894/ABCDEF"
 ```
 
-The mirror must host **byte-identical** copies of the originals: the mirror workflow downloads each file, checks it against the Zenodo checksum, uploads it, and compares the uploaded file with that copy. Checksums always come from the Zenodo record. Run `fwl-io check-mirrors`, which takes no argument and reads the manifests of the installed packages (install yours with `pip install -e .` in the clone), to confirm that the mirror of the `dataverse` line serves the dataset ([how to read its output](../Reference/cli.md#fwl-io-check-mirrors)). The registry does not change, so no new `fwl-io sync` is needed. The pull request of step 5 does not have to wait for the mirror: the `dataverse` line can follow in a second pull request.
+The workflow checks each download against the Zenodo checksum and compares the uploaded copy with the original. Add the published mirror DOI to the table. Run `fwl-io check-mirrors` and look for `PASS` beside your key. See the [options and exit codes](../Reference/cli.md#fwl-io-check-mirrors).
+
+You can submit a separate pull request for the mirror once it is available.
 
 ## 5. Ship it
 
-For the shared manifest, open a PR on fwl-io: it gets a review request to the team `proteus-maintainer` and needs the approval of a code owner. The code of the model that reads the files is changed by a developer of that model ([Migrate a model](migrate_model.md) for a Python model, [Use fwl-io data from a non-Python code](non_python_codes.md) for another one); when you are not that developer, say so in the notes of the dataset request, or in a comment of the issue. For a model manifest, open a PR on the repository of the model, from a fork when you have no write access; make sure the manifest and its registry files are included in the model's package data, or fetching fails at runtime on user machines.
+Install the package that supplies your manifest. Set the [data root](../Reference/environment.md). Replace the example key with yours and check the files locally.
+
+```bash
+fwl-io fetch --key interior.melting_curves.wolf_bower_2018
+fwl-io cache check --key interior.melting_curves.wolf_bower_2018
+```
+
+- For shared data, commit the manifest and registry in fwl-io. Add any new path pattern to the [layout](../Explanations/manifests.md#the-fwl_data-layout). Run `pytest -m "not slow"` there. Open a pull request for a code owner to review.
+- For one model, include the manifest and registries in its package data. Open a pull request in that model's repository. Use a fork if you lack write access.
+- Coordinate the reader changes with each model developer. See [Python models](migrate_model.md) and [other codes](non_python_codes.md).

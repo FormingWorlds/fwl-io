@@ -1,8 +1,8 @@
 # Add a dataset, step by step
 
-This tutorial takes one small dataset from a Zenodo record to a pinned, fetched, checked and mirrored dataset. You run every command yourself, in a scratch directory, and nothing you do here changes a repository or a server. It takes about 10 minutes.
+Use a small Python package to fetch and check two melting curves for a model called `demo`. You will also test a mirror, a second download source, without publishing anything. Use a fresh virtual environment for the example.
 
-The dataset is hypothetical: a model named `demo` needs two melting-curve files. The files are real. They are in the public Zenodo record `10.5281/zenodo.15728072` (2 files of 50 kB), which stands in for the record that you would upload yourself. The shared manifest of fwl-io declares the same record as `interior.melting_curves.wolf_bower_2018`, so you see it a second time in the lists below; the two datasets do not disturb each other.
+A manifest lists datasets. The shared manifest comes with fwl-io and serves several models. It names Zenodo record `10.5281/zenodo.15728072` as `interior.melting_curves.wolf_bower_2018`. The tutorial gives the same record a different key and folder. Both entries can coexist.
 
 You need Python 3.11 or newer, an internet connection, and a Python environment with fwl-io installed ([Installation](../How-to/installation.md) says how). Activate that environment in the shell that you use, and check it: `fwl-io --help` must print a text that starts with `usage: fwl-io`. Create and edit the files below with a text editor.
 
@@ -46,7 +46,9 @@ Every command below must run in this shell, in `fwl-tutorial`.
 
 ## 2. Deposit the files on Zenodo
 
-**Not run here.** A dataset of the framework must be an accepted record of a Zenodo community of the framework: [Add a dataset](../How-to/add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo) states the rule and the routes. For your own dataset, either open a dataset request, and a maintainer uploads the files for you, or upload them yourself and submit the upload to the community. For an own upload, add the files and fill in the title, the authors, the description and the license. The mirror of step 8 copies these four from the record, so write them for a reader who finds the dataset without context. When the record is published and in the community, note its **version DOI**, of the form `10.5281/zenodo.<record-id>`.
+**Not run here.** Open a [dataset request](https://github.com/FormingWorlds/fwl-io/issues/new?template=dataset_request.yml) for your own data. You or a maintainer can upload the files. See [Add a dataset](../How-to/add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo).
+
+Give the record a title, authors, description and licence. These also describe the mirror. After publication and community acceptance, record the version DOI, `10.5281/zenodo.<record-id>`.
 
 For this tutorial the record exists, and it is an accepted record: `10.5281/zenodo.15728072`.
 
@@ -56,17 +58,17 @@ A dataset is declared in a manifest, a TOML file that a Python package ships. A 
 
 ```text
 fwl-tutorial/
-  demo_model/              the project: pyproject.toml
+  demo_project/            the project: pyproject.toml
     demo_model/            the Python package: __init__.py, manifest.toml
 ```
 
 Create the two directories:
 
 ```bash
-mkdir -p demo_model/demo_model
+mkdir -p demo_project/demo_model
 ```
 
-Create `demo_model/pyproject.toml`:
+Create `demo_project/pyproject.toml`:
 
 ```toml
 [build-system]
@@ -90,7 +92,7 @@ demo_model = ["*.toml", "*.registry.txt"]
 
 The `fwl_io.manifests` entry point is how fwl-io finds the manifest of an installed package.
 
-Create `demo_model/demo_model/__init__.py`:
+Create `demo_project/demo_model/__init__.py`:
 
 ```python
 from pathlib import Path
@@ -100,7 +102,7 @@ def manifest_path() -> Path:
     return Path(__file__).parent / 'manifest.toml'
 ```
 
-Create `demo_model/demo_model/manifest.toml`:
+Create `demo_project/demo_model/manifest.toml`:
 
 ```toml
 manifest_schema = 1
@@ -113,10 +115,12 @@ required_by = ["demo"]
 
 The table name `demo.melting_curves` is the dataset key and also the place of the files below `FWL_DATA`. `required_by` names the models whose `fwl-io fetch <model>` includes the dataset.
 
+Use this key only in the example. For a shared dataset, follow the [data layout](../Explanations/manifests.md#the-fwl_data-layout).
+
 Install the package:
 
 ```bash
-pip install -e demo_model
+pip install -e demo_project
 ```
 
 The output holds the line `Successfully installed demo-model-0.1`.
@@ -124,17 +128,17 @@ The output holds the line `Successfully installed demo-model-0.1`.
 ## 4. Generate the registry
 
 ```bash
-fwl-io sync demo_model/demo_model/manifest.toml
+fwl-io sync demo_project/demo_model/manifest.toml
 ```
 
 ```text
-wrote demo_model/demo_model/demo.melting_curves.registry.txt
+wrote demo_project/demo_model/demo.melting_curves.registry.txt
 ```
 
 The command read the Zenodo record and wrote the registry, the list of files and checksums that every later fetch trusts:
 
 ```bash
-cat demo_model/demo_model/demo.melting_curves.registry.txt
+cat demo_project/demo_model/demo.melting_curves.registry.txt
 ```
 
 ```text
@@ -165,12 +169,13 @@ The output lists the datasets of every installed manifest, one block per manifes
     Demo melting curves
 ```
 
-The block `[fwl-io-shared]` holds the datasets of the shared manifest, two lines each. `required_by: -` marks a dataset that no model fetches by its name.
+The block `[fwl-io-shared]` lists the shared datasets. A dash after `required_by` means that no model selects the dataset by name.
 
-When it fails:
+If the demo block is absent, check standard error first. The command prints usable providers on standard output and returns status 1 if it excludes a provider.
 
-- No `[demo]` block: the package is not installed in this environment. Run `pip install -e demo_model` again, in `fwl-tutorial`.
-- A line `[demo] FAILED TO LOAD: ...` in place of the block: the text after the colon names the cause. `module 'demo_model' has no attribute ...` is a wrong function name in the entry point of `pyproject.toml` or in `__init__.py`; correct it and install the package again. `table 'demo.melting_curves' has no "zenodo" key ...` is a misspelt line in `manifest.toml`; correct it.
+- `[demo] FAILED TO LOAD` means that discovery or parsing failed. Check the function name and the spelling of `zenodo`. Reinstall after an entry point change.
+- `NOT USED` indicates a conflict with another provider. Check for duplicate locations.
+- If there is no message about `demo`, check the active environment and repeat the editable installation.
 
 ## 6. Fetch and check the files
 
@@ -179,14 +184,13 @@ fwl-io fetch demo
 ```
 
 ```text
-Downloading data from 'doi:10.5281/zenodo.15728072/liquidus.dat' to file '<FWL_DATA>/.fwl-io-staging/<random name>/liquidus.dat'.
-Downloading data from 'doi:10.5281/zenodo.15728072/solidus.dat' to file '<FWL_DATA>/.fwl-io-staging/<random name>/solidus.dat'.
 demo.melting_curves: 2 file(s)
 ```
 
-In your output, `<FWL_DATA>` is the full path of your `data` directory and `<random name>` is a temporary directory, another one for each file. Each file is downloaded there, compared with its checksum in the registry, and moved into place.
+This is the result line. On a download the fetcher also logs temporary paths. It checks each file against the registry before placement.
 
-When Zenodo is slow, lines that start with `mirror failed for` and `retrying` come between these lines: the fetch tries each file up to 4 times, and it passes when its last line is `demo.melting_curves: 2 file(s)`. When the fetch prints `no data root configured: set the FWL_DATA environment variable or pass an explicit data_root path`, your shell has no `FWL_DATA`: run the `export` line of step 1 in `fwl-tutorial`, then fetch again.
+- For a transient failure, look for `mirror failed for` and `retrying`. A fetch can try up to four rounds. Check the final result and exit status.
+- For `no data root configured`, return to the tutorial folder and repeat the export in step 1 before you fetch again.
 
 The files are in a directory named for the Zenodo record:
 
@@ -232,15 +236,13 @@ A mirror is a copy of the record on DataverseNL, which a fetch uses when Zenodo 
 fwl-io mirror 10.5281/zenodo.15728072 --collection Proteus_Fr --dry-run
 ```
 
-In your output, `<temporary directory>` stands for a long path of several directories below the temporary directory of your system, another one for each file:
+The last line on success reads
 
 ```text
-Downloading data from 'doi:10.5281/zenodo.15728072/liquidus.dat' to file '<temporary directory>/liquidus.dat'.
-Downloading data from 'doi:10.5281/zenodo.15728072/solidus.dat' to file '<temporary directory>/solidus.dat'.
 dry run complete for 10.5281/zenodo.15728072 (no Dataverse changes)
 ```
 
-A dry run that ends with this line shows that the record can be mirrored.
+This checks the Zenodo transfer and metadata conversion. It cannot test permission to create a Dataverse draft.
 
 ## 8. Ask for the mirror
 
@@ -257,7 +259,7 @@ For this tutorial the mirror exists: `10.34894/6VJ51M` is the mirror of record 1
 
 ## 9. Pin the mirror
 
-Edit `demo_model/demo_model/manifest.toml`: add the `dataverse` line below the `zenodo` line, so that the file reads:
+Edit `demo_project/demo_model/manifest.toml`: add the `dataverse` line below the `zenodo` line, so that the file reads:
 
 ```toml
 manifest_schema = 1
@@ -275,13 +277,20 @@ Check that the mirror serves the dataset:
 fwl-io check-mirrors
 ```
 
-The command reads every pin of every installed manifest from DataverseNL, and the file sizes from Zenodo. Look for `PASS demo.melting_curves`. The command ends with the counts when it completes all checks.
+Look for `PASS demo.melting_curves`. The summary covers all installed manifests. The number of served pins depends on those packages and which mirrors answered. A dataset without a mirror contributes to `datasets without a pin`. That count can be nonzero even when the demo passes.
 
-```text
-pins served by their mirror: <N>, wrong: 0, not checked (could not be read): 0, datasets without a pin: 0, manifests left out: 0
+### Use the files from Python
+
+Run this code in the same environment. The dictionary maps dataset keys to lists of file paths. Pass those paths to the model's reader.
+
+```python
+from fwl_io import fetch_for
+
+for path in fetch_for('demo')['demo.melting_curves']:
+    print(path.name, path)
 ```
 
-`<N>` is the number of pinned datasets of the shared manifest plus 1, for the demo dataset.
+### If a check times out
 
 If the pin checks reach their time limit (30 minutes by default), the command lists the pins without a result as `UNCHECKED` and exits 124. If the demo dataset is `UNREACHABLE` or `UNCHECKED`, try again later. Exit 3 can mean that another dataset was unreachable even though the demo pin passed. The [CLI reference](../Reference/cli.md#fwl-io-check-mirrors) lists every line and exit code of the command.
 
@@ -305,9 +314,10 @@ After the merge, the dataset reaches users with the next release of the package.
 ```bash
 pip uninstall -y demo-model
 cd ..
-rm -r fwl-tutorial
 unset FWL_DATA
 ```
+
+Inspect the scratch directory before removing it. Keep any files you need.
 
 Set `FWL_DATA` back to the value that you noted in step 1, if there was one.
 
