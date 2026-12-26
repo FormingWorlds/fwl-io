@@ -12,6 +12,7 @@ from fwl_io import (
     plan_prune, apply_prune, prune_versions,  # removing unreferenced version directories
     select_datasets, cache_key, CacheKey,     # actions/cache keys of a data tree
     CheckReport, DatasetCheck, FileCheck,
+    RelocationReport, Relocation, PruneReport, PruneCandidate,
     resolve_data_root, resolve_cache_root,
     DownloadError, OfflineDataError, OfflineModeError, MissingDataRootError,
     ManifestSchemaError,
@@ -20,11 +21,17 @@ from fwl_io import (
 )
 ```
 
-The reports of `check_for`, `plan_relocations`, `relocate_all` and the prune functions list each manifest left out in `manifest_errors`, a mapping from the provider name to a `ProviderError`: its `message` holds the text and its `kind` (an `ErrorKind`) the reason, a load failure or a conflict with another provider. The reports have no `conflict_providers` field.
+## Manifest errors
 
-Per-module reference pages:
+A provider is a package that supplies a manifest. Check `manifest_errors` in the report before you rely on the result. Each provider name maps to a `ProviderError` with a `message` and an `ErrorKind` in `kind`.
 
-- [Fetching](fetch.md): `Fetcher`, `create_fetcher`, error types
+- A provider that fails to load affects all models because its list of consumers is unknown.
+- A conflict excludes the providers that claim the same location. `check_for` reports the conflict for models that depend on those providers.
+- Relocation and prune consider the whole installation and report all excluded providers.
+
+## Modules
+
+- [Fetching](fetch.md): `Fetcher`, `create_fetcher`, `DownloadError`, `OfflineDataError`
 - [Checking](check.md): `check_for`, `check_dataset`, `CheckReport`, `DatasetCheck`, `FileCheck`
 - [Relocating](relocate.md): `relocate_all`, `plan_relocations`, `RelocationReport`, `Relocation`
 - [Pruning](prune.md): `plan_prune`, `apply_prune`, `prune_versions`, `PruneReport`, `PruneCandidate`
@@ -32,4 +39,4 @@ Per-module reference pages:
 - [Manifests](manifest.md): `Dataset`, `load_manifest`, `discover_manifests`, `fetch_for`, `ManifestSchemaError`, `ProviderError`, `ErrorKind`
 - [Registries](registry.md): registry file reading and writing
 - [Sync](sync.md): registry generation from the Zenodo API
-- [Paths](paths.md): data root, shared cache, offline mode
+- [Paths](paths.md): `resolve_data_root`, `resolve_cache_root`, `MissingDataRootError`, `OfflineModeError`

@@ -6,13 +6,10 @@ key of a selection of manifest datasets is a digest of, per dataset in folder or
 folder fwl-io places it in, its extract kind and the file checksums its registry pins,
 plus the fwl-io release that lays out the tree.
 
-A restore-keys prefix seeds a new entry from an older tree. That is safe when every
-dataset resolves into a version folder ``r<record-id>``: a re-pinned dataset lands in a
-folder the older tree does not hold, a fetch skips a plain file only when its checksum
-matches, and an archive tree only when its stamp records the same registry. A dataset
-with no Zenodo pin, which only a :class:`Dataset` built in code can have, keeps its bare
-location, where the files of an older pin sit at the same path for any reader that trusts
-presence, so a selection holding one gets no restore-keys.
+A versioned dataset has its own ``r<record-id>`` folder. A dataset built
+in Python without a Zenodo pin uses the same path for every version.
+Restoring another cache entry could put different files at that path.
+The restore prefix is therefore empty if any selected dataset lacks a pin.
 """
 
 from __future__ import annotations
@@ -63,7 +60,7 @@ def select_datasets(providers: Iterable[str] = (), keys: Iterable[str] = ()) -> 
     Returns
     -------
     list of Dataset
-        The selection, in the order that the key hashes and fetch and check walk.
+        Fetch and check use the selection order. The cache key uses folder order.
 
     Raises
     ------
@@ -123,7 +120,7 @@ def cache_key(datasets: Iterable[Dataset], prefix: str) -> CacheKey:
     Parameters
     ----------
     datasets : iterable of Dataset
-        The selection, for example from :func:`select_datasets`; its order does not matter.
+        The selection, for example from ``select_datasets``; its order does not matter.
     prefix : str
         Leading part of the key and the restore-keys prefix: 1 to 100 letters, digits,
         ``.``, ``_`` and ``-``, so it cannot split a ``GITHUB_OUTPUT`` line and the key

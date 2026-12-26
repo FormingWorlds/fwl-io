@@ -15,7 +15,7 @@ manifest is left out (it fails to load or conflicts with another), any
 dataset's version directory cannot be computed, part of the tree cannot be
 read, or a fetch lock is held anywhere on the tree, the run refuses to
 delete rather than act on a partial or contested view. An
-orphan-including run also refuses when the reference set is empty.
+empty reference set requires an explicit override to remove orphans.
 
 A directory that matches the version-directory name shape but carries no stamp
 naming its own record id and location is never a delete target: it is reported
@@ -26,8 +26,10 @@ reported as orphaned rather than removed. On a shared data tree it may be the
 pinned version for a manifest installed in another environment, which this
 process cannot see, so it is never deleted without an explicit opt-in.
 
-The default is a dry run: the plan is printed and nothing is touched. Deletion
-needs an explicit request and, unless suppressed, an interactive confirmation.
+The Python functions return a report without a prompt. Inspect the plan
+before calling ``apply_prune`` or passing ``delete=True`` to ``prune_versions``.
+Only the command line prints the plan and asks for confirmation by default.
+Files outside the stamp require separate permission.
 
 A run assumes that no other process renames or replaces directories under the
 data root while it deletes. An fwl-io fetch is kept out only while it holds the
@@ -93,7 +95,7 @@ GONE = 'gone'
 #: Largest stamp read; a real stamp lists at most one line per archive member.
 _MAX_STAMP_BYTES = 32 * 1024 * 1024
 
-#: Printed before any deletion that includes a superseded or orphaned directory.
+#: The command line prints this warning before deletion.
 SHARED_TREE_WARNING = (
     'WARNING: FWL_DATA is often a single tree shared between several Python '
     'environments. A version listed as superseded or orphaned here is only '
@@ -379,7 +381,7 @@ class _Build:
     staged_remnants: tuple[Path, ...]
 
     def report(self) -> PruneReport:
-        """The plan as a :class:`PruneReport`, without acting on anything."""
+        """The plan as a ``PruneReport``, without acting on anything."""
         return PruneReport(
             self.candidates,
             self.manifest_errors,
@@ -584,6 +586,8 @@ def plan_prune(data_root: str | Path | None = None) -> PruneReport:
 
     Raises
     ------
+    MissingDataRootError
+        When neither a path nor FWL_DATA supplies the data root.
     FileNotFoundError
         When the data root does not exist. A plan never creates it.
     """
@@ -602,9 +606,9 @@ def _remove_one(
 
     This refuses a symlink or a path outside the data root, opens the
     candidate's parent from the root without following any symlink, and hands
-    over to :func:`_remove_checked`, which repeats the remaining guards and
+    over to ``_remove_checked``, which repeats the remaining guards and
     does the move and the deletion. ``referenced_link_ids`` holds the identities from
-    :func:`_hop_identities` for the links inside referenced versions.
+    ``_hop_identities`` for the links inside referenced versions.
     """
     path = candidate.path
 
@@ -843,7 +847,7 @@ def prune_versions(
     removed only when ``include_orphans`` is set, because it cannot be proven
     unreferenced by manifests this environment cannot see. Deletion is refused
     outright on a platform that cannot delete safely (see
-    :func:`_delete_unsupported`), when the reference set is incomplete, the
+    ``_delete_unsupported``), when the reference set is incomplete, the
     tree cannot be fully read, a fetch lock is held or cannot be checked, or
     (for an orphan-including run) the reference set is empty and the override
     was not given.
@@ -872,6 +876,8 @@ def prune_versions(
 
     Raises
     ------
+    MissingDataRootError
+        When neither a path nor FWL_DATA supplies the data root.
     FileNotFoundError
         When the data root does not exist.
     """
@@ -925,14 +931,14 @@ def apply_prune(
     apply. Every removal also re-checks its own guards at the moment it runs.
 
     Deletion is refused outright on a platform that cannot delete safely
-    (see :func:`_delete_unsupported`), when the current reference-set state
+    (see ``_delete_unsupported``), when the current reference-set state
     no longer permits it, or when the plan lists a directory outside this
     data root.
 
     Parameters
     ----------
     report : PruneReport
-        The plan to act on, as returned by :func:`plan_prune`.
+        The plan to act on, as returned by ``plan_prune``.
     data_root : str | Path | None
         Override for the data root; defaults to the resolved FWL_DATA tree. Must
         be the same root the plan was built against.
@@ -955,6 +961,8 @@ def apply_prune(
 
     Raises
     ------
+    MissingDataRootError
+        When neither a path nor FWL_DATA supplies the data root.
     FileNotFoundError
         When the data root does not exist.
     """

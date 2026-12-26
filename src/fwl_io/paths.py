@@ -9,20 +9,17 @@ There is deliberately no silent fallback: the FWL ecosystem treats
 ``FWL_DATA`` as required, and inventing a default location would hide
 misconfiguration (on clusters it would quietly download gigabytes into a
 per-user directory instead of the shared tree). An unset root raises
-:class:`MissingDataRootError` with instructions.
+``MissingDataRootError`` with instructions.
 
 ``FWL_DATA_CACHE`` may point at a read-only, pre-populated copy of the data
 tree (for example a group-shared directory on a cluster). It is searched
 before any download is attempted and is never written to.
 
-``FWL_IO_OFFLINE`` disables all network access when set to a truthy value
-(``1``, ``true``, ``yes``, ``on``). In offline mode a file fetch
-(``Fetcher.fetch``, ``Fetcher.fetch_all``) raises ``OfflineDataError`` for a
-missing or corrupt data file instead of a download, a model fetch (``fetch_for``,
-``fwl-io fetch <model>``) reports each failed dataset in one ``RuntimeError``,
-and a command that needs the network (sync, mirror, mirror-publish, mirror-sync, mirror-pin,
-check-mirrors, mirror-status, latest) raises :class:`OfflineModeError` before
-it connects.
+``FWL_IO_OFFLINE`` selects offline mode for ``1``, ``true``, ``yes`` or ``on``.
+An explicit fetch argument takes precedence. A file fetch that cannot
+supply the data offline raises ``OfflineDataError``. A model fetch collects
+failures in a ``RuntimeError``. Network operations such as registry
+synchronisation raise ``OfflineModeError`` before they connect.
 """
 
 from __future__ import annotations
@@ -82,6 +79,8 @@ def existing_data_root(explicit: str | Path | None = None) -> Path:
 
     Raises
     ------
+    MissingDataRootError
+        When neither a path nor FWL_DATA supplies the data root.
     FileNotFoundError
         When the resolved root is not an existing directory, so a mistyped root fails
         clearly rather than reading as an empty tree.
@@ -113,7 +112,7 @@ def is_offline() -> bool:
 
 
 def require_online(what: str) -> None:
-    """Raise :class:`OfflineModeError` naming ``what`` when offline mode is active."""
+    """Raise ``OfflineModeError`` naming ``what`` when offline mode is active."""
     if is_offline():
         raise OfflineModeError(
             f'{what} needs the network and offline mode is active; unset FWL_IO_OFFLINE'

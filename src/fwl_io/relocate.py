@@ -1,29 +1,15 @@
-"""Move a dataset left by the previous layout into the place it belongs now.
+"""Move registered files from a legacy folder into the version folder.
 
-A tree fetched before the current layout existed holds directories such as
-``stellar_evolution_tracks/Baraffe``. Unmigrated code still reads them, so
-they are left alone and age out as their consumers migrate. That is the right
-default and the wrong one for anybody who wants the tree tidy today, which is
-what this does: it finds the datasets an installed manifest declares, works
-out where each one used to live, and moves the files across.
+The installed manifests and the bundled legacy layout table determine
+which datasets can move. A registry error can prevent a check even if
+the old folder is absent. Archive registries describe the packed file,
+so relocation cannot verify and move an extracted archive.
 
-Nothing is moved on trust. Every present file is hashed against the registry
-the manifest ships before anything is touched, and only a file that matches
-moves; a present file whose contents do not match blocks the whole dataset,
-so an absent file can never mask a corrupt one. A file already at the new
-location is not replaced: an intact one is skipped and a differing one blocks
-the dataset. A legacy tree holding none of its registry's files is reported and
-left exactly where it is. The alternative, moving first and discovering
-afterwards, turns a stale copy into a stale copy in the place the fetcher will
-now believe.
-
-Nothing is downloaded either. A dataset moved with some registry files still
-absent stays that way at its new location; the fetcher is what fills it in,
-once the move has happened.
-
-A dataset packaged as an archive is reported rather than moved. Its registry
-pins the packed archive, and a legacy tree holds the extracted members, so
-there is nothing to hash the tree against.
+A matching plain file can move if its destination is free. A differing
+file blocks the move. With a complete target, the report also identifies
+differences in the old copy. The move writes no completion stamp.
+Fetch the dataset to check the plain files again, supply missing files
+and write the stamp.
 
 A run assumes that no other process renames or replaces directories under the
 data root while it moves files. Unlike a deletion, a move does not check the
@@ -72,7 +58,7 @@ MOVED = 'moved'
 FAILED = 'failed'
 SPLIT = 'split'
 
-#: States that mean a legacy tree is there but cannot be moved as it stands.
+#: States that indicate a failed check or move.
 FAULT_STATES = (INCOMPLETE, MISMATCH, UNRESOLVABLE, FAILED, SPLIT)
 
 
@@ -92,7 +78,7 @@ class Relocation:
 
     @property
     def faulty(self) -> bool:
-        """True when a legacy tree is present but was not usable."""
+        """True for a fault, including a registry error before the folder check."""
         return self.state in FAULT_STATES
 
     def summary(self) -> str:
@@ -126,7 +112,7 @@ class RelocationReport:
 
     @property
     def ok(self) -> bool:
-        """True when every legacy tree found was dealt with and none was skipped."""
+        """True without faults or manifest or layout errors, even with moves pending."""
         return not self.faults and not self.manifest_errors and self.layout_error is None
 
     @property
@@ -151,7 +137,7 @@ class RelocationReport:
 
     @property
     def faults(self) -> tuple[Relocation, ...]:
-        """Legacy trees that are present and could not be moved."""
+        """Entries with a failed check or move, including unresolved registries."""
         return tuple(e for e in self.entries if e.faulty)
 
     def summary(self) -> str:
@@ -241,7 +227,7 @@ def _escaping(
 def _unmovable(ds: Dataset, registry: dict[str, str]) -> str | None:
     """Why this dataset cannot be relocated at all, or ``None`` if it can.
 
-    Both cases would otherwise reach :func:`_classify` and be answered from a
+    Both cases would otherwise reach ``_classify`` and be answered from a
     comparison that cannot mean what it says.
 
     Parameters
@@ -544,7 +530,7 @@ def _assess(
     root: Path,
     legacy_present: bool,
 ) -> tuple[str, str, tuple[str, ...]]:
-    """One dataset's ``(state, detail, files)``: the refusals, then :func:`_classify`."""
+    """One dataset's ``(state, detail, files)``: the refusals, then ``_classify``."""
     unmovable = _unmovable(ds, registry) if legacy_present else None
     if unmovable is not None:
         return UNRESOLVABLE, unmovable, ()
@@ -562,7 +548,7 @@ def _assess(
 
 
 def plan_relocations(data_root: str | Path | None = None) -> RelocationReport:
-    """Report what a relocation would do, touching nothing.
+    """Plan the moves without moving files. Create the data root if absent.
 
     Parameters
     ----------
@@ -572,8 +558,8 @@ def plan_relocations(data_root: str | Path | None = None) -> RelocationReport:
     Returns
     -------
     RelocationReport
-        One entry per dataset that declares a legacy location, whether or not
-        that location exists on this machine.
+        One entry per distinct installed dataset key in the legacy layout
+        table, even when the old location is absent.
     """
     root = resolve_data_root(data_root)
     locations, layout_error = _legacy_locations()
@@ -787,7 +773,7 @@ def _prune(directory: Path, root: Path) -> None:
 
 
 def relocate_all(data_root: str | Path | None = None, dry_run: bool = False) -> RelocationReport:
-    """Move every legacy tree that checks out into the current layout.
+    """Move verified files without a download or a completion stamp.
 
     Every present file in the legacy location that matches its recorded
     digest moves; an absent file is reported for the fetcher to fill in at
