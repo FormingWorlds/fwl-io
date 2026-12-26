@@ -16,6 +16,9 @@ A dataset is pinned to one version of a Zenodo record and to a committed list of
 | DataverseNL | The data repository at dataverse.nl that holds the mirrors, the second download source. |
 | Collection | The place on DataverseNL that holds the mirror datasets. For the Proteus Framework its name is `Proteus_Fr`. |
 | Draft | A dataset on DataverseNL that is not published: only people with access to the collection see it. |
+| Shared manifest | The dataset declarations in `src/fwl_io/data/shared_manifest.toml` in fwl-io. |
+| Accepted record | A Zenodo record that belongs to `proteus_framework` or `paleos`. |
+| Dataset request | The [issue form](https://github.com/FormingWorlds/fwl-io/issues/new?template=dataset_request.yml) for uploads, updates and mirrors. |
 
 ## Who does what
 
@@ -24,7 +27,7 @@ A dataset is pinned to one version of a Zenodo record and to a committed list of
 | User | Runs `fwl-io fetch` and gets the versions that the installed packages pin. Gets a new version by upgrading the package whose manifest declares the dataset. | Nothing |
 | Dataset owner | Brings the record, or its new version, into a Zenodo community of the framework ([the rule and the routes](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)), alone or through a dataset request. Changes the pin and the registry in a pull request on the repository that holds the manifest. | A GitHub account; a Zenodo account for an own upload; edit access to the record for a new version |
 | Maintainer of the repository that holds the manifest | Reviews and merges the pull request, and makes the release that carries it. | Write access to that repository |
-| Maintainer of the framework | Accepts or refuses a dataset request. Uploads data to Zenodo on request, and accepts a record that is submitted to the PROTEUS Framework community. Runs the workflows that hold the DataverseNL token (the mirror, the publish, and the draft job of the weekly report workflow), and approves their runs. For the shared manifest, also the row above. | Two rights, which the maintainers hold together: membership of the GitHub team `proteus-maintainer` for the workflows, and the curator role in the Zenodo community for the acceptance |
+| Framework maintainer | Handles requests, uploads on behalf of owners, accepts submissions and runs the mirror workflows. For shared data this team also reviews the manifest and releases fwl-io. | Community curator access for acceptance, repository access for the workflows and releases. |
 | The **Nightly** workflow, once a week | Compares the committed registries of the shared manifest with Zenodo, checks that each of its records is in a Zenodo community of the framework, and checks every `dataverse` pin of the shared manifest. Reports a difference; changes nothing. | Nothing |
 | The weekly report | Lists the datasets without a mirror and the records with a newer version. Changes nothing. | Nothing |
 | The daily PALEOS check (`latest-paleos.yaml`) | Runs `fwl-io latest --prefix interior.eos.paleos`: fails when a PALEOS record has a newer version on Zenodo than its pin, when Zenodo no longer serves a pinned record, or when no PALEOS record could be read; warns when one could not be read for now. Changes nothing. | Nothing |
@@ -49,7 +52,7 @@ zenodo = "10.5281/zenodo.23278603"
 ```
 
 1. Publish the new version of the record on Zenodo, and make sure that it is an accepted record of a community of the framework: [Add a dataset](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo) has the rule, the routes, and who can make a new version of a record. Open the page of that version. Its address ends in the record id, `https://zenodo.org/records/<record-id>`, and the page shows the same number in its DOI, `10.5281/zenodo.<record-id>`: that is the **version DOI**. The concept DOI of the record has another number, and its address leads to the page of the newest version; a manifest cannot pin it.
-2. Clone the repository that holds the manifest, and install its package in editable mode, in a Python environment with fwl-io ([Installation](installation.md)). For the shared manifest the repository is fwl-io itself:
+2. Run `fwl-io list` and find your key under its provider. For `fwl-io-shared`, clone [fwl-io](https://github.com/FormingWorlds/fwl-io). For a model provider, clone that package's repository. Install the package in editable mode from the root of the clone.
 
     ```bash
     pip install -e .
@@ -68,7 +71,8 @@ zenodo = "10.5281/zenodo.23278603"
     "
     ```
 
-    Each line holds the name of an entry point and the path of its manifest, or `FAILED:` and the reason for a package that does not load; `fwl-io-shared` is the shared manifest. The path of your manifest must lie inside your clone; a path in `site-packages` means that the package is not installed in editable mode. `fwl-io list` prints the datasets of each manifest under the same names, so it shows which manifest declares your dataset key.
+    Each line gives the provider and its manifest path, or `FAILED:` and a reason. Check that the selected path is inside the clone.
+
 3. Open that manifest and replace the DOI in the `zenodo` line of your dataset with the new version DOI. When the table has a `files` line, it lists the files of the record that the dataset uses: add the name of a new file that the model needs, and remove the name of a file that the new version does not hold.
 4. Remove the `dataverse` line of that dataset ([What happens to the mirror](#what-happens-to-the-mirror) gives the reason). When a mirror of the new version is published, put its DOI there in place of the old one.
 5. Regenerate the registry. Run the command in the root of the clone, with the path of the manifest from step 2:
@@ -79,11 +83,15 @@ zenodo = "10.5281/zenodo.23278603"
 
     The command prints one line per registry file, `wrote path/to/<dataset key>.registry.txt`. It reads the Zenodo record of every dataset in the manifest, so for the shared manifest it takes some minutes.
 
-    When it fails, it prints no `wrote` line and exits 1:
+    On failure the command exits 1. A failure in one dataset can still leave other registries written. A rewrite with identical bytes produces no Git change.
 
-    - `N dataset(s) failed to sync`, with one line per dataset and its reason. The registries of the other datasets are written (`git status` shows them). When your dataset is in the list because Zenodo did not answer, run the command again. For a 404, check the record id. For a concept DOI, use the version DOI of step 1. For a name in `files` that is not in the record, correct the `files` line. A dataset of another owner in the list does not block you: its registry stays as it was.
-    - One line that names your dataset and says that its `zenodo` value is not a Zenodo DOI of the form `10.5281/zenodo.<record-id>`: correct the line. No registry is written.
-6. Read the change with `git diff`. The registry of your dataset shows the files that changed and their new checksums. No other registry must change: when one does, its Zenodo record differs from what is committed, which is not part of your change. Restore that file with `git checkout -- <file>` and open an issue on the repository that holds the manifest.
+    - For a network timeout, retry later.
+    - For a concept DOI, replace it with a version DOI.
+    - For a missing file, check the selection against the new record.
+    - For an invalid manifest, correct the reported field before you try again.
+
+6. Read `git diff`. Check the file names and checksums. Investigate changes to unrelated registries before you commit.
+
 7. Fetch the dataset. `FWL_DATA` must name the directory that fwl-io downloads into (`export FWL_DATA=/path/to/data`; [Getting started](../getting_started.md)):
 
     ```bash
@@ -93,21 +101,18 @@ zenodo = "10.5281/zenodo.23278603"
 
     The fetch prints `<dataset key>: N file(s)`. The path ends in `r<record-id>` with the id of the new version: each version has its own directory, and the directory of the previous version stays on disk until `fwl-io prune --delete` removes it ([CLI reference](../Reference/cli.md#fwl-io-prune)).
 
-    When Zenodo is slow, the fetch prints lines that start with `mirror failed for` and `retrying`; it tries each file up to 4 times. When `retrying` lines came first and the fetch then prints `could not obtain '<file>' from any mirror`, with one line per source and its error, run it again later. Without `retrying` lines the error is permanent (a 404, or a checksum that is not the one in the registry): run `fwl-io sync` again and compare the registry.
-8. Check the files on disk against the registry, when the table of your dataset has a `required_by` line. Use one of the models that the line names:
+    If `retrying` precedes a failure, try again later. If the command reports a missing file or wrong checksum, compare the registry with the record before another fetch.
+
+8. Check the selected dataset, including one without a `required_by` entry.
 
     ```bash
-    fwl-io check <model>
+    fwl-io cache check --key <dataset-key>
     ```
 
-    Read the line of your dataset. It must say `<dataset key>: ok, N file(s)`, or `<dataset key>: ok, N file(s), presence only` for a dataset with an `extract` line, whose unpacked files are tested for presence and not hashed.
+    For a model check, fetch all the data it requires first. Then run `fwl-io check <model>`. An unavailable dataset elsewhere in that selection can fail the check. Read your key's line. Extracted members receive a presence check.
 
-    The command covers every dataset of the model. The other datasets are `FAILED` and the last line is `data check FAILED` unless you fetched them too, with `fwl-io fetch <model>`, which can download many gigabytes. The exit code 1 of such a run does not concern your dataset. A dataset without a `required_by` line has no check command; the fetch of step 7 has compared each file with the registry.
-9. Commit the manifest and the registry file together and open a pull request. It must contain:
-    - the new `zenodo` DOI,
-    - the regenerated registry file of that dataset, and of no other dataset,
-    - the change in the model code, when a file has a new name or a new layout.
-10. A maintainer of that repository reviews and merges the pull request. Users get the version with the next release of that package, which its maintainers make.
+9. Submit the manifest and any registry change in the repository that owns them. Check the new version DOI and remove the old mirror pin. Add a replacement only after verification. If names or formats change, coordinate a separate change in each affected model repository.
+10. A maintainer reviews and merges the pull request. The package release carries the new pin.
 
 ### What happens to the mirror
 
@@ -133,7 +138,7 @@ A mirror is a second download source, used when Zenodo does not answer. The mirr
 
 ### The dataset owner asks
 
-1. Write into the dataset request that brought the record into the community, or open a [dataset request](https://github.com/FormingWorlds/fwl-io/issues/new?template=dataset_request.yml) with the route "My record is an accepted record; I ask for a mirror". Give the version DOI, the dataset key, the repository that holds the manifest and, when the dataset sets `files`, the names of those files. A maintainer starts the mirror when the record is an accepted record of a community of the framework, and says so in the issue.
+Use the existing request or open a [dataset request](https://github.com/FormingWorlds/fwl-io/issues/new?template=dataset_request.yml) for a mirror. Give the version DOI, dataset key, manifest repository and a contact. Name the models, or enter `none` for data fetched only by key. For a subset, give the file names separated by spaces.
 
 ### A maintainer creates the mirror
 
@@ -151,7 +156,10 @@ The mirror workflows are on the **Actions** tab of the fwl-io repository, and ea
     | **dry_run** | Download and map metadata only; make no Dataverse changes | unchecked |
     | **publish** | Publish the created dataset (unchecked: leave it a draft to review) | unchecked |
 
-    The workflow runs in the `dataverse` environment of the repository and takes the DataverseNL token and the contact email that every mirror dataset carries from its secrets; the form has no input for them. The run downloads each file from Zenodo, checks it, uploads it to a new draft dataset and checks it there. Its log ends with `draft doi:10.34894/<id> created, not published; verify its files, then run fwl-io mirror-publish doi:10.34894/<id>`; the workflow of step 3 runs that command. The draft is private.
+    The run waits for maintainer approval. The `dataverse` environment supplies the token and contact email from its secrets.
+
+    The workflow checks the downloads against Zenodo and verifies the uploaded files. Record the draft DOI from its log.
+
 2. Open the draft on DataverseNL (`https://dataverse.nl/dataset.xhtml?persistentId=doi:10.34894/<id>`, signed in with access to the collection). Compare the title, the authors, the description, the license and the names of the files with the Zenodo record. The maintainer decides: when all of them agree, publish; when one differs, do not publish, and say in the issue what differs. A published dataset is public and has a permanent DOI.
 3. Run the workflow **Publish an existing Dataverse draft** with **persistent_id** `doi:10.34894/<id>` and **version_type** `major` (the default of the form). The run checks the source record of the draft first ([The check before a publish](mirror_dataset.md#publishing-a-reviewed-draft)).
 4. Write the DOI of the mirror, `10.34894/<id>`, into the issue.
@@ -172,7 +180,8 @@ For a dataset of the shared manifest, a maintainer can do steps 1 and 2 with the
     fwl-io check-mirrors
     ```
 
-    The command checks the pins of every installed manifest: it reads each pin from its Dataverse server and the file sizes from Zenodo. The [CLI reference](../Reference/cli.md#fwl-io-check-mirrors) lists its lines and exit codes and gives the test for a served pin. When your pin is `UNREACHABLE`, a server did not answer: run the command again later. A line that names another dataset is not caused by your change.
+    Read the result for your key. `PASS` means the mirror passed the checks. `FAIL` gives the reason to correct the pin or mirror. For `UNREACHABLE`, try again later. Other installed datasets can affect the exit code. See [all verdicts](../Reference/cli.md#fwl-io-check-mirrors).
+
 3. Open a pull request with the manifest change on the repository that holds the manifest. The registry does not change. On fwl-io, a pull request gets a review request to the team `proteus-maintainer` and needs the approval of a code owner.
 
 ## Data that a code also downloads with its own script
@@ -181,13 +190,10 @@ A code can hold Zenodo record ids outside any manifest. AGNI's `src/get_data.sh`
 
 [Use fwl-io data from a non-Python code](non_python_codes.md) shows how such a code reads a dataset through the `fwl-io` command.
 
-## What the weekly job checks
+## Scheduled and pull request checks
 
-Two things run every week, and neither changes anything: the workflow named **Nightly**, which this section describes, and the weekly report of datasets without a mirror ([The weekly report, the draft and the pin](mirror_dataset.md#the-weekly-report-the-draft-and-the-pin)). A third runs every day and changes nothing either: the PALEOS check `latest-paleos.yaml`, which fails when a PALEOS record has a newer version than its pin ([fwl-io latest](../Reference/cli.md#fwl-io-latest)).
-
-The **Nightly** workflow runs every Monday, in two steps.
-
-- **Run slow tier (live Zenodo checks)** reads the Zenodo record of every dataset in the shared manifest and compares its file names and checksums with the committed registry. A difference means that the record changed after the registry was written, or that the registry was edited by hand. Run `fwl-io sync` on the manifest, read the diff, and open a pull request, or restore the registry. The same step fails with `not in a Zenodo community of ('proteus_framework', 'paleos')` and a list of DOIs when a record of the shared manifest is not an accepted record of one of them, and with `not read after the retries` when Zenodo did not answer for a record. For a record outside the communities: bring the record into the community ([Add a dataset](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)), or replace its pin.
-- **Check the DataverseNL mirror pins** runs `fwl-io check-mirrors`. A `FAIL` line names a pin that does not serve its dataset: remove or replace the pin in a pull request. An `UNREACHABLE` line names a pin that could not be read: when the other pins are served, the job passes with a warning, and the next run reads the pin again.
-
-The weekly report lists the records with a newer version, and a report changes nothing: a new version stays unused until its owner follows [A record has a new version](#a-record-has-a-new-version). The job reads the manifests installed in its run, which is the shared manifest alone. It does not read the manifest of a model; the repository of that model is the place for such a check.
+- On Monday, **Nightly** compares the shared registries with Zenodo. Check unexpected changes against the record before you submit a new registry.
+- The live tests also check community membership. Pull requests that change the shared manifest, `sync.py`, `test_live.py` or `community.yaml` run the community test too. Distinguish an unreadable record from one outside both communities. For the latter, [submit the record](add_dataset.md) or replace the pin.
+- **Nightly** also checks the Dataverse pins. Replace or remove a failed pin. If some pins pass and others are unreachable, the workflow reports a warning.
+- The [weekly report](mirror_dataset.md#the-weekly-report-the-draft-and-the-pin) lists missing mirrors and newer records for the shared manifest. Check a model's own manifest in that model's repository.
+- The daily PALEOS job runs [latest](../Reference/cli.md#fwl-io-latest) for `interior.eos.paleos`. It can flag a newer version without changing the pin.
