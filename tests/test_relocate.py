@@ -2297,3 +2297,44 @@ def test_a_registry_name_with_a_nul_byte_is_refused_not_reported_absent(tmp_path
 
     assert [e.state for e in report.entries] == [UNRESOLVABLE]
     assert 'NUL byte' in report.entries[0].detail
+
+
+def test_relocate_counts_a_blocker_under_another_spelling_once(tmp_path, monkeypatch):
+    """Only an unrelated name counts as extra when a file blocks a parent."""
+    _install_manifest(monkeypatch, tmp_path, contents={'grid/data': b'data'})
+    root = tmp_path / 'data'
+    (root / TARGET / 'grid').mkdir(parents=True)
+    (root / TARGET / 'grid/data').write_bytes(b'data')
+    folder = root / LEGACY
+    folder.mkdir(parents=True)
+    (folder / 'GRID').write_bytes(b'keep')
+    (entry,) = plan_relocations(data_root=root).entries
+    assert 'grid/data' in entry.detail
+    if (folder / 'grid').exists():
+        assert entry.state == UNRESOLVABLE
+        assert 'extra: GRID' not in entry.detail
+    else:
+        assert 'extra: GRID' in entry.detail
+
+
+def test_relocate_keeps_other_differences_if_a_file_disappears(tmp_path, monkeypatch):
+    """An entry that vanishes during the scan cannot hide an extra file."""
+    from fwl_io import relocate
+
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    for folder in (LEGACY, TARGET):
+        _populate(root / folder)
+    (root / LEGACY / 'extra').write_bytes(b'keep')
+    scan = relocate._extra_files
+
+    def disappear(directory, held, skipped):
+        """Remove a file between the checksum and the walk."""
+        (directory / 'notes.txt').unlink()
+        return scan(directory, held, skipped)
+
+    monkeypatch.setattr(relocate, '_extra_files', disappear)
+    (entry,) = plan_relocations(data_root=root).entries
+    assert entry.state == UNRESOLVABLE
+    assert 'unreadable: notes.txt' in entry.detail
+    assert 'extra: extra' in entry.detail

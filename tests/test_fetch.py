@@ -143,9 +143,11 @@ def test_stamp_cleanup_cannot_hide_interrupt(sample_files, tmp_path, monkeypatch
     stamp = fetcher.target_dir / '.fwl-io.json'
     stamp.unlink()
     monkeypatch.setattr(os, 'replace', Mock(side_effect=KeyboardInterrupt))
-    monkeypatch.setattr(Path, 'unlink', Mock(side_effect=PermissionError))
+    cleanup = Mock(side_effect=PermissionError(errno.EACCES, 'denied'))
+    monkeypatch.setattr(os, 'unlink', cleanup)
     with pytest.raises(KeyboardInterrupt):
         fetcher.fetch_all(offline=True)
+    assert cleanup.called
     assert not stamp.exists()
 
 
@@ -1938,3 +1940,95 @@ def test_cache_refuses_partial_member_lists(http_server, tmp_path, monkeypatch, 
         target.fetch_all(offline=True)
     assert not target.target_dir.exists()
     assert (directory / 'm0p1.txt').read_bytes() == b'0.1\n'
+
+
+def _local_archive(root, members):
+    """Make a stamped archive tree without a server or a packed file."""
+    fetcher = _archive_fetcher(
+        'https://example.invalid/', {'data.tar': 'sha256:' + '1' * 64}, root, 'tar'
+    )
+    fetcher.target_dir.mkdir(parents=True)
+    fetcher._archive_members = members
+    fetcher._write_stamp()
+    return fetcher
+
+
+@pytest.mark.parametrize('bad', ['loop', 'nul'])
+def test_unresolvable_local_member_invalidates_stamp(tmp_path, bad):
+    """Offline inspection rejects a stamp with a broken path without a filesystem error."""
+    member = 'self' if bad == 'loop' else 'invalid\x00name'
+    fetcher = _local_archive(tmp_path, ['real', member])
+    (fetcher.target_dir / 'real').write_bytes(b'data')
+    if bad == 'loop':
+        path = fetcher.target_dir / member
+        path.symlink_to(path)
+    assert fetcher.recorded_members() is None
+    with pytest.raises(OfflineDataError):
+        fetcher.fetch_all(offline=True)
+    assert (fetcher.target_dir / 'real').read_bytes() == b'data'
+
+
+@pytest.mark.parametrize('members', [['.FWL-IO.JSON'], ['./data'], ['data', 'data']])
+def test_cache_refuses_stamp_aliases_and_duplicate_names(tmp_path, monkeypatch, members):
+    """The cache cannot supply its own stamp or a repeated or ambiguous member."""
+    cache = tmp_path / 'cache'
+    source = _local_archive(cache, members)
+    (source.target_dir / 'data').write_bytes(b'data')
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+    target = _archive_fetcher(
+        'https://example.invalid/', source.registry, tmp_path / 'destination', 'tar'
+    )
+    with pytest.raises(OfflineDataError):
+        target.fetch_all(offline=True)
+    assert not target.target_dir.exists()
+
+
+@pytest.mark.parametrize('deny_chmod', [True, False])
+def test_cache_member_uses_destination_permissions(tmp_path, monkeypatch, deny_chmod):
+    """A read-only archive cache can serve a destination that rejects chmod."""
+    cache = tmp_path / 'cache'
+    source = _local_archive(cache, ['data'])
+    member = source.target_dir / 'data'
+    member.write_bytes(b'data')
+    member.chmod(0o444)
+    normal = tmp_path / 'sample'
+    normal.touch()
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+    target = _archive_fetcher(
+        'https://example.invalid/', source.registry, tmp_path / 'destination', 'tar'
+    )
+    if deny_chmod:
+        monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
+    (copy,) = target.fetch_all(offline=True)
+    assert copy.read_bytes() == b'data'
+    assert copy.stat().st_mode == normal.stat().st_mode
+    assert stat.S_IMODE(member.stat().st_mode) == 0o444
+
+
+@pytest.mark.parametrize('fixed_mode', [False, True])
+def test_download_with_unsupported_permissions(tmp_path, monkeypatch, fixed_mode):
+    """A fallback copy is needed only if a new file has different permissions."""
+    path = tmp_path / 'download'
+    path.write_bytes(b'data')
+    path.chmod(0o755)
+    inode = path.stat().st_ino
+    url = 'https://example.invalid/'
+    fetcher = _fetcher(url, {'data': 'sha256:' + '1' * 64}, tmp_path)
+    monkeypatch.setattr(fetcher, '_retrieve_from_mirrors', lambda *args: (str(path), url))
+    if fixed_mode:
+        real = os.fstat
+
+        def mounted(fd):
+            """Model a mount that reports mode 0755 for each new regular file."""
+            result = real(fd)
+            if stat.S_ISREG(result.st_mode):
+                return os.stat_result((stat.S_IFREG | 0o755, *result[1:]))
+            return result
+
+        monkeypatch.setattr(os, 'fstat', mounted)
+    error = errno.EPERM if fixed_mode else errno.EOPNOTSUPP
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=OSError(error, 'unsupported')))
+    target = fetcher.fetch('data')
+    assert os.chmod.called
+    assert target.read_bytes() == b'data'
+    assert (target.stat().st_ino == inode) == fixed_mode

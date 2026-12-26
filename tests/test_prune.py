@@ -3339,3 +3339,22 @@ def test_prune_reports_lock_once_and_keeps_plan_on_refusal(tmp_path, monkeypatch
         assert not direct.ok and direct.summary().count('a fetch lock is held') == 1
         assert direct.apply_refusal == direct.lock_problem
         assert 'refused at apply time' in direct.summary()
+
+
+def test_prune_matches_normalised_names_only_for_one_entry(tmp_path, monkeypatch):
+    """Different Unicode spellings can name one entry or distinct hard links."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    listed = 'café.dat'
+    disk = 'cafe\u0301.dat'
+    (folder / 'data.dat').rename(folder / disk)
+    stamp = json.loads((folder / _STAMP_FILENAME).read_text())
+    stamp.update(extract='zip', members=[listed], files={'a.zip': 'sha256:' + 'a' * 64})
+    (folder / _STAMP_FILENAME).write_text(json.dumps(stamp))
+    same = (folder / listed).exists()
+    if not same:
+        os.link(folder / disk, folder / listed)
+    (candidate,) = plan_prune(data_root=root).superseded
+    assert candidate.unknown_files == (() if same else (disk,))
+    assert (folder / disk).read_bytes() == _SUPERSEDED_BYTES
