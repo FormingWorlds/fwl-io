@@ -18,6 +18,7 @@ import re
 import shutil
 import stat
 import tempfile
+import unicodedata
 from pathlib import Path
 
 try:
@@ -193,7 +194,13 @@ def _inspect_leaf(
     anything unreadable fails closed. Links do not count as ordinary dataset files.
     """
     known = known | {stamp_filename}
-    aliases = {name.casefold(): name for name in known} if case_insensitive else {}
+
+    def _key(name: str) -> str:
+        """Match possible aliases before comparing the actual directory entries."""
+        normal = unicodedata.normalize('NFC', name)
+        return normal.casefold() if case_insensitive else normal
+
+    aliases = {_key(name): name for name in known}
     unknown: set[str] = set()
     unreadable = False
 
@@ -215,11 +222,13 @@ def _inspect_leaf(
             entry = current / name
             rel = entry.relative_to(path).as_posix()
             try:
-                if not stat.S_ISREG(entry.lstat().st_mode):
+                info = entry.lstat()
+                if not stat.S_ISREG(info.st_mode):
                     unknown.add(rel)
                 elif rel not in known:
-                    alias = aliases.get(rel.casefold())
-                    if alias is None or not _same_entry(entry, path / alias):
+                    alias = aliases.get(_key(rel))
+                    # An inode with several links does not identify a unique name.
+                    if alias is None or info.st_nlink != 1 or not _same_entry(entry, path / alias):
                         unknown.add(rel)
             except OSError:
                 return 'cannot be fully read', ()

@@ -232,12 +232,11 @@ def _cmd_prune(args: argparse.Namespace) -> int:
 
     plan = plan_prune(data_root=args.data_root)
     print(plan.summary())
-    refusal = plan.deletion_refusal(
+    refusal = _delete_unsupported() or plan.deletion_refusal(
         include_orphans=args.include_orphans,
         include_unknown_files=args.include_unknown_files,
         allow_empty_reference_set=args.allow_empty_reference_set,
     )
-    refusal = _delete_unsupported() or refusal
     targets = list(plan.superseded) + (list(plan.orphaned) if args.include_orphans else [])
     if not args.delete:
         advice = refusal or (

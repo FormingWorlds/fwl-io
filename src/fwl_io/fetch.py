@@ -400,11 +400,11 @@ class Fetcher:
         os.replace(staged, target)
 
     @contextmanager
-    def _staged_file(self):
+    def _staging_work(self):
         """Keep partial writes outside the dataset and preserve the placement result."""
         work = Path(tempfile.mkdtemp(dir=self._staging_dir()))
         try:
-            yield work / 'data'
+            yield work
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -415,7 +415,8 @@ class Fetcher:
         cache_file = cache_root / self.rel_dir / fname
         if not cache_file.is_file() or not _hash_matches(cache_file, known_hash):
             return None
-        with self._staged_file() as tmp_path:
+        with self._staging_work() as work:
+            tmp_path = work / 'data'
             shutil.copyfile(cache_file, tmp_path)
             self._place(tmp_path, target)
         log.info('fetched %s from shared cache %s', fname, cache_root)
@@ -494,25 +495,46 @@ class Fetcher:
                 break
         raise DownloadError(f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors))
 
+    @staticmethod
+    def _prepare_download(got: str, fallback: Path) -> Path:
+        """Apply the permissions of a new file without changing the process umask.
+
+        Returns
+        -------
+        Path
+            The verified download, or a fresh copy when the mount refuses chmod
+            and a new file has different permissions.
+        """
+        source = Path(got)
+        current = stat.S_IMODE(source.stat().st_mode)
+        with fallback.open('xb') as fh:
+            created = stat.S_IMODE(os.fstat(fh.fileno()).st_mode)
+            mode = created & 0o666
+            if current == mode:
+                return source
+            try:
+                os.chmod(source, mode)
+            except OSError as exc:
+                unsupported = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)
+                if exc.errno not in (errno.EPERM, errno.EACCES, *unsupported):
+                    raise
+                if current == created:
+                    return source
+                log.warning('cannot set permissions for %s (%s), copying instead', source, exc)
+                with source.open('rb') as stream:
+                    shutil.copyfileobj(stream, fh)
+                return fallback
+        return source
+
     def _download(self, fname: str, known_hash: str, target: Path) -> Path:
-        with self._staged_file() as fallback:
+        with self._staging_work() as work:
+            fallback = work / 'data'
             # Keep registry names in a different directory from the permission sample.
-            download = fallback.parent / 'download'
+            download = work / 'download'
             download.mkdir()
             got, used_mirror = self._retrieve_from_mirrors(fname, known_hash, download)
-            with fallback.open('xb') as fh:
-                mode = stat.S_IMODE(os.fstat(fh.fileno()).st_mode) & 0o666
-                try:
-                    if stat.S_IMODE(os.stat(got).st_mode) != mode:
-                        os.chmod(got, mode)
-                except OSError as exc:
-                    if exc.errno not in (errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.ENOSYS):
-                        raise
-                    log.warning('cannot set permissions for %s (%s), copying instead', fname, exc)
-                    with open(got, 'rb') as source:
-                        shutil.copyfileobj(source, fh)
-                    got = str(fallback)
-            self._place(got, target)
+            staged = self._prepare_download(got, fallback)
+            self._place(staged, target)
             self._sources[fname] = used_mirror
             return target
 
@@ -627,16 +649,26 @@ class Fetcher:
         members = record.get('members')
         if not isinstance(members, list) or not members:
             return None
-        root = directory.resolve()
         safe = []
-        for member in members:
-            if not isinstance(member, str):
-                continue
-            resolved = (directory / member).resolve()
-            if resolved == root or not resolved.is_relative_to(root):
-                log.warning('stamp for %s names a member outside it: %r', self.subdir, member)
-                continue
-            safe.append(member)
+        try:
+            root = directory.resolve(strict=True)
+            for member in members:
+                if not isinstance(member, str):
+                    continue
+                path = directory / member
+                try:
+                    resolved = path.resolve(strict=True)
+                except (FileNotFoundError, NotADirectoryError, PermissionError):
+                    if require_all:
+                        return None
+                    # The checker distinguishes a missing member from an unreadable one.
+                    resolved = path.resolve()
+                if resolved == root or not resolved.is_relative_to(root):
+                    log.warning('stamp for %s names a member outside it: %r', self.subdir, member)
+                    continue
+                safe.append(member)
+        except (OSError, RuntimeError, ValueError):
+            return None
         if require_all and len(safe) != len(members):
             return None
         return safe or None
@@ -699,9 +731,7 @@ class Fetcher:
                 f'populate the data tree at {self.data_root} or unset FWL_IO_OFFLINE'
             )
 
-        staging = self._staging_dir()
-        work = Path(tempfile.mkdtemp(dir=staging))
-        try:
+        with self._staging_work() as work:
             if cached_archive is not None:
                 got, used_mirror = str(cached_archive), f'cache:{resolve_cache_root()}'
             else:
@@ -715,8 +745,6 @@ class Fetcher:
             ]
             self._place_tree(extract_dir, self.target_dir)
             self._sources[archive_name] = used_mirror
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
         self._write_stamp()
         return self._extracted_files()
 
@@ -743,35 +771,30 @@ class Fetcher:
         if cache_root is None:
             return False
         cached_dir = cache_root / self.rel_dir
-        try:
-            members = self._stamp_members(cached_dir, require_all=True)
-        except (OSError, RuntimeError, ValueError):
+        members = self._stamp_members(cached_dir, require_all=True)
+        if members is None or len(set(members)) != len(members):
             return False
-        if members is None:
-            return False
+        stamp = cached_dir / _STAMP_FILENAME
         for member in members:
             path = Path(member)
-            if (
-                member.endswith('/')
-                or path.is_absolute()
-                or '..' in path.parts
-                or path == Path(_STAMP_FILENAME)
-            ):
+            if path.as_posix() != member or path.is_absolute() or '..' in path.parts:
                 return False
-            if not (cached_dir / path).is_file():
+            source = cached_dir / path
+            if not source.is_file() or source.samefile(stamp):
                 return False
-        staging = self._staging_dir()
-        work = Path(tempfile.mkdtemp(dir=staging))
-        try:
+        with self._staging_work() as work:
             copied = work / 'tree'
             for member in members:
                 target = copied / member
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(cached_dir / member, target)
+                # The destination may fold names that the cache keeps distinct.
+                if target.exists():
+                    return False
+                shutil.copyfile(cached_dir / member, target)
+            if (copied / _STAMP_FILENAME).exists():
+                return False
             self._place_tree(copied, self.target_dir)
             self._archive_members = members
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
         log.info('copied dataset from shared cache %s', cache_root)
         return True
 
@@ -832,7 +855,8 @@ class Fetcher:
             record['members'] = sorted(self._archive_members)
         payload = json.dumps(record, indent=2, sort_keys=True) + '\n'
         try:
-            with self._staged_file() as tmp_path:
+            with self._staging_work() as work:
+                tmp_path = work / 'data'
                 tmp_path.write_text(payload, encoding='utf-8')
                 self._place(tmp_path, stamp)
         except OSError as exc:

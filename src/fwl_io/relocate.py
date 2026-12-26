@@ -285,9 +285,10 @@ def _extra_files(directory: Path, held: set[str], skipped: set[str]) -> tuple[se
         return unicodedata.normalize('NFC', name).casefold(), entry.st_dev, entry.st_ino
 
     unmatched = {PurePosixPath(name).as_posix() for name in held}
-    blocked = {p.as_posix() for name in skipped for p in PurePosixPath(name).parents}
+    blocked = {p.as_posix() for name in skipped for p in PurePosixPath(name).parents} - {'.'}
+    unmatched.update(blocked)
     unreadable = set()
-    other = {}
+    candidates = {}
     pending = [directory]
     while pending:
         folder = pending.pop()
@@ -299,16 +300,24 @@ def _extra_files(directory: Path, held: set[str], skipped: set[str]) -> tuple[se
                     pending.append(path)
                 elif name in unmatched:
                     unmatched.remove(name)
-                elif name not in blocked:
-                    other[name] = _identity(name, entry)
+                else:
+                    candidates[name] = _identity(name, entry)
         except OSError:
             unreadable.add(folder.relative_to(directory).as_posix())
 
     # A filesystem can return another spelling of the same name. Pair entries
     # only once so an additional hard link still counts as an extra file.
-    aliases = Counter(_identity(name, (directory / name).lstat()) for name in unmatched)
+    aliases = Counter()
+    for name in unmatched:
+        path = directory / name
+        try:
+            if name in blocked and _way(directory, path) != _PLAIN:
+                continue
+            aliases[_identity(name, path.lstat())] += 1
+        except OSError:
+            unreadable.add(name)
     extra = set()
-    for name, identity in sorted(other.items()):
+    for name, identity in sorted(candidates.items()):
         if aliases[identity]:
             aliases[identity] -= 1
         else:
