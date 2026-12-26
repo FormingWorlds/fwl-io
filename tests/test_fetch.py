@@ -64,7 +64,9 @@ def _fetch_under_mask(mask, base_url, registry, archive, root):
 
 
 @pytest.mark.parametrize(('mask', 'expected'), [(0o002, 0o664), (0o022, 0o644), (0o077, 0o600)])
-def test_new_files_follow_umask(sample_files, http_server, tmp_path, mask, expected):
+def test_new_plain_files_and_stamps_follow_umask(
+    sample_files, http_server, tmp_path, mask, expected
+):
     """Downloads, cache copies and stamps get normal file permissions."""
     base_url, registry = sample_files
     archive = _serve_archive(http_server[1], 'tracks.zip', ARCHIVE_MEMBERS, 'zip')
@@ -93,12 +95,79 @@ def test_repeat_fetch_preserves_private_modes(sample_files, tmp_path):
     base_url, registry = sample_files
     fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
     paths = [*fetcher.fetch_all(), tmp_path / VERSIONED / '.fwl-io.json']
+    contents = {path: path.read_bytes() for path in paths}
     for path in paths:
         path.chmod(0o600)
     fetcher.fetch_all(offline=True)
     for path in paths:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        assert path.read_bytes()
+        assert path.read_bytes() == contents[path]
+
+
+def test_stamp_staging_cannot_create_a_nested_stamp(sample_files, tmp_path, monkeypatch):
+    """Prune must never see a nested stamp if a writer stops before replacement."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
+    stamp = tmp_path / VERSIONED / '.fwl-io.json'
+    replace = os.replace
+    staged = []
+
+    def interrupt(source, target):
+        """Inspect the directory at the last instant before stamp publication."""
+        if Path(target) == stamp:
+            staged.extend(stamp.parent.rglob(stamp.name))
+            raise OSError('stamp unavailable')
+        return replace(source, target)
+
+    monkeypatch.setattr(os, 'replace', interrupt)
+    paths = fetcher.fetch_all()
+    assert not staged
+    assert set(stamp.parent.iterdir()) == set(paths)
+    assert not stamp.exists()
+
+
+def test_download_on_a_mount_without_chmod(sample_files, tmp_path, monkeypatch):
+    """A verified download can still use the mode of a newly created file."""
+    base_url, registry = sample_files
+    reference = tmp_path / 'normal'
+    reference.write_bytes(b'0.1 0.2 0.3\n')
+
+    def deny(*args, **kwargs):
+        """Simulate a filesystem without permission changes."""
+        raise PermissionError('chmod unavailable')
+
+    monkeypatch.setattr(os, 'chmod', deny)
+    target = _fetcher(base_url, registry, tmp_path).fetch('alpha.dat')
+    assert target.read_bytes() == reference.read_bytes()
+    assert target.stat().st_mode == reference.stat().st_mode
+
+
+def test_cache_cleanup_failure_after_placement(sample_files, tmp_path, monkeypatch):
+    """An unavailable staging directory cannot invalidate a completed copy."""
+    base_url, registry = sample_files
+    cache = tmp_path / 'cache'
+    source = _fetcher(base_url, registry, cache).fetch('alpha.dat')
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+
+    def busy(*args, **kwargs):
+        """Simulate a directory held open on a network filesystem."""
+        raise OSError(39, 'directory not empty')
+
+    monkeypatch.setattr(os, 'rmdir', busy)
+    fetcher = _fetcher(base_url, registry, tmp_path / 'data')
+    target = fetcher.fetch('alpha.dat', offline=True)
+    assert target.read_bytes() == source.read_bytes()
+    assert any(r['source'] == f'cache:{cache}' for r in fetcher.provenance())
+
+
+def test_registry_name_can_match_a_temporary_name(http_server, tmp_path):
+    """An upper-case file name must work on a case-insensitive volume."""
+    base_url, root = http_server
+    (root / '.MODE').write_bytes(b'data')
+    registry = {'.MODE': 'sha256:' + hashlib.sha256(b'data').hexdigest()}
+    path = _fetcher(base_url, registry, tmp_path).fetch('.MODE')
+    assert path.name == '.MODE'
+    assert path.read_bytes() == b'data'
 
 
 def test_a_stale_prune_remnant_in_staging_is_cleaned_before_a_fetch(sample_files, tmp_path):
