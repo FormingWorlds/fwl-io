@@ -3239,3 +3239,37 @@ def test_a_failing_close_does_not_escape_the_lock_probe(tmp_path, monkeypatch):
 
     assert prune_mod._lock_scan(root, lock_dirname=_LOCK_DIRNAME) == (None, ())
     assert closed
+
+
+@pytest.mark.parametrize('name', ['./data.dat', 'Grid//./table', 'DATA.DAT'])
+def test_prune_recognises_equivalent_stamp_paths(tmp_path, monkeypatch, name):
+    """Match normalised paths and respect the filesystem's case rules."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    if name.startswith('Grid'):
+        (folder / 'Grid').mkdir()
+        (folder / 'data.dat').rename(folder / 'Grid/table')
+    stamp = folder / _STAMP_FILENAME
+    record = json.loads(stamp.read_text())
+    record['files'] = {name: record['files']['data.dat']}
+    stamp.write_text(json.dumps(record))
+    if (folder / _STAMP_FILENAME.upper()).exists():
+        stamp.rename(folder / _STAMP_FILENAME.upper())
+    expected = () if (folder / name).is_file() else ('data.dat',)
+    assert plan_prune(data_root=root).superseded[0].unknown_files == expected
+
+
+def test_prune_reports_lock_once_and_keeps_plan_on_refusal(tmp_path, monkeypatch):
+    """Only apply can refuse an existing plan, and it preserves the shown entries."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    _make_tree(root)
+    plan = plan_prune(data_root=root)
+    _stamped_version(root, SUBDIR, '12345678')
+    with FileLock(str(root / _LOCK_DIRNAME / 'held.lock'), timeout=0):
+        result = apply_prune(plan, data_root=root)
+        assert not result.ok and result.candidates == plan.candidates
+        direct = prune_versions(data_root=root, delete=True)
+        assert not direct.ok and direct.summary().count('a fetch lock is held') == 1
+        assert 'at apply time' not in direct.summary()
