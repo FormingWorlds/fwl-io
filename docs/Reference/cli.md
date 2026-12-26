@@ -108,31 +108,78 @@ fwl-io prune [--data-root PATH] [--delete] [--include-orphans] [--yes] \
     [--allow-empty-reference-set] [--include-unknown-files]
 ```
 
-Removes versioned dataset directories no installed manifest references. A dataset pinned to a Zenodo version lives at `<data-root>/<subdir>/r<record-id>`; when a pin advances, the fetcher writes the new version beside the old one and the old one stays on disk. This finds those left-behind version directories and, only when asked, deletes them.
+A dataset pinned to a Zenodo record lives at `<data-root>/<subdir>/r<record-id>`. When the pin changes, the fetcher puts the new version beside the old one. Run `fwl-io prune` to see which versions the installed manifests no longer use and how much space they occupy.
 
-Each version directory is classified against the manifests installed in this environment. One a current pin uses is *referenced* and always kept. One under a subdirectory a current dataset uses, but which no current pin names, is *superseded*: an older version of a known dataset, the default delete target. One under a subdirectory no installed manifest knows is *orphaned*; on a shared data tree it may be the pinned version for a manifest installed in another environment, which this process cannot see, so it is removed only under an explicit opt-in. One that matches the version-directory name shape but carries no stamp naming its own record id and the subdir it sits under is *unrecognised*: the name alone is not proof of what the directory holds, and a fetched version copied elsewhere keeps a stamp that names its original subdir, so it is reported but never a delete target. A directory that contains a further version directory, a stamp or a subdirectory on another filesystem, or that cannot be fully read, is unrecognised too.
+**Check all environments that share the data root before you delete anything.** A version that this environment no longer uses can still be essential to another one. Stop all fetches and other changes to the tree on every host before deletion.
 
-Nothing is deleted unless the reference set is complete. If any installed manifest fails to load or is dropped for a conflict with another, or any dataset's version directory cannot be computed, the set of referenced directories is a subset of the truth, so no directory can be proven unreferenced: the run reports the failure and deletes nothing. The same holds when part of the data root, or of a referenced version, cannot be read; a referenced version is only read through when deletion starts, so a dry run can print a clean plan that `--delete` then refuses. Deletion also refuses outright while a fetch lock is held anywhere on the data root. Each lock file is probed read-only with a shared, non-blocking flock, so the check writes nothing. A lock entry that is not a regular file (a symlink, a directory, a FIFO, a socket, a device), a lock directory that is a symlink or not a directory, and a lock file that cannot be probed each block deletion under their own reason, since prune does not probe them and cannot tell whether a fetch holds them. A lock file that this user cannot write, a lock directory this user cannot write or search (which matters for a lock file that does not exist yet), or, with no lock directory yet, a data root this user cannot write does not block, so a tree shared with other users stays usable, but the plan and the delete run print a warning: a fetch by this user through it runs without a lock, which prune cannot see, so do not fetch while prune runs. On a filesystem without flock, a fetch can leave a lock file that no probe can test; remove the files in `.fwl-io-locks` by hand when no fetch is running. Locks are only seen from the host prune runs on: on a mount whose locks are local to each host (NFS with `nolock` or `local_lock=flock`, Lustre with `localflock`), run prune only when no host is fetching. Do not run prune in a process that is also fetching, since on Linux NFS its probe can release that process's own lock. A fetch holds a lock only while it downloads one file (an archive dataset holds it for the whole download and extraction), a file already on disk is served without one, and a fetch that waits too long for a lock, or runs on a filesystem that cannot lock, proceeds without one, so this sees a fetch in the middle of a download, not one between two files: run prune when no fetch is running.
+### Options
 
-The reference set is computed once when deletion starts. Just before each directory is removed, it is checked again: it must not be a symlink, a mount point, or on another filesystem, it must resolve inside the data root, it must not be or contain a referenced version or be passed through by a symlink inside one (directly or along a chain of links), it must still carry its matching stamp and hold no nested version or subdirectory on another filesystem (a bind mount of the same filesystem is not detected), and no fetch lock may be held on the data root; every lock file is probed again right before each removal, so the cost of a run grows with the number of removals times the number of lock files, and there is one lock file for each file ever fetched into the tree. A fetch that takes its lock after that probe is not seen. Every environment that fetches into a shared tree must run filelock 3.29.5 or newer: older releases either remove a lock file when they release it or do not notice that the file they locked has been removed, and a mix of the two can hold a lock on a file that no longer has a name, which no probe can see. A directory that passes is first moved into the `.fwl-io-staging` directory under the data root and then deleted there, so it never appears half deleted at its own path; right before the move, the directory and its parent are checked once more to be the entries the checks read, by device and inode, and the entry moved is compared again after the move and put back if it differs. A directory that changed in between is reported as changed during prune and is not deleted. If the deletion fails part way, the run reports the failure and the staging path of what is left, and every later plan lists what is still there; a later download also clears staging entries last modified more than a day ago.
+The default is a dry run. It prints a plan with the size of each directory and totals by category. It creates no files. The data root must already exist.
 
-Prune assumes that no other process renames or replaces directories under the data root while it runs. An fwl-io fetch is kept out only while it holds the fetch lock, within the limits described above, so run prune when no fetch is running. The checks guard against a wrong classification (a missing stamp, a nested version, a reference, a symlink, a mount), and the re-checks around the move narrow, but cannot close, the window in which another program that moves directories around the tree could make prune act on a directory other than the one it checked. Do not run prune while another tool reorganises the data tree.
+| Option | Effect |
+| --- | --- |
+| `--data-root PATH` | Inspect this directory instead of the configured data root. |
+| `--delete` | Remove superseded directories after confirmation. |
+| `--include-orphans` | Also select orphaned directories. |
+| `--allow-empty-reference-set` | Allow orphan removal even if the installed manifests declare no datasets. Check the installation first. |
+| `--include-unknown-files` | Permit deletion of the unknown files listed for all selected directories. |
+| `--yes` | Skip the confirmation prompt. All other checks still apply. |
 
-Read the dry run before you delete a version. Under each candidate, `prune` lists the paths of files that its stamp does not name. It uses the file list for plain datasets and the member list for archives. If the list is absent, every file except the stamp counts as unknown. Links count as unknown too.
+### How to read the plan
 
-If any selected folder contains unknown files, `--delete` refuses the operation. Move files you need elsewhere. Use `--include-unknown-files` only if you intend to delete the listed files too. Neither `--yes` nor `--include-orphans` gives this permission. If the list of unknown paths changes after confirmation, `prune` keeps that folder. The check compares names, not file contents. Keep other writers off the tree during the operation.
+- **Referenced** means a current pin uses the directory. It stays.
+- **Superseded** means an installed manifest uses the dataset subdirectory but no current pin uses this version.
+- **Orphaned** means no installed manifest uses the dataset subdirectory.
+- **Unrecognised** means the directory cannot be identified as a separate version that is safe to remove. It stays. Examples include a missing or mismatched stamp, a nested stamp or version, a subdirectory on another filesystem and an incomplete directory scan.
 
-The default is a dry run: the plan is printed, with reclaimable bytes per category, and nothing is touched, not even a probe file; when no directory name in the data root has cased letters to show whether the filesystem ignores case, a dry run matches subdirectories case-sensitively, which only keeps more, so on such a root its counts of superseded directories can be lower than what the delete run finds. `--delete` removes the superseded directories; `--include-orphans` adds the orphaned ones. Deletion is confirmed interactively, after a warning that a superseded version may still be referenced by another environment on a shared tree, unless `--yes` skips the prompt for non-interactive use.
+A dry run uses existing directory names to check whether the filesystem ignores case. If none of those names has letters with distinct upper and lower case, the dry run uses exact matches. It can count fewer superseded directories than a deletion run, which can create a temporary file to check.
 
-An orphaned directory is refused by default whenever no installed manifest declares any dataset at all, since an empty reference set is as likely to mean "nothing to keep" as "the manifests failed to install". `--allow-empty-reference-set` overrides this and lets `--include-orphans` proceed anyway; it has no effect without `--include-orphans` and no effect when at least one manifest declares a dataset.
+### Unknown files
 
-The plan and the delete happen in two separate calls, so the tree can change between them: a fetch can start, a pin can advance, or a candidate's classification can move between superseded and orphaned. The delete call removes a directory only when the plan listed it as a target and a fresh classification still does, so nothing is deleted that the confirmation did not list. A listed directory that is no longer on disk is reported as gone; a listed target that the fresh classification keeps (now referenced, orphaned or unrecognised) is reported as not removed, and the run exits 1. It refuses the whole run when the fresh reference set no longer permits deletion, or when the plan lists a directory outside this data root.
+A fetch writes a stamp called `.fwl-io.json` in the version directory. It records the record ID and dataset subdirectory. For a plain dataset the file list identifies its files. For an archive the extracted member list identifies them.
 
-The data root must already exist; `fwl-io prune` never creates it, and a root that does not exist is an error.
+Under each superseded or orphaned directory, the plan lists unknown paths relative to that directory. These include files absent from the inventory and symbolic links, even links with a listed name. Without an inventory, every file except the stamp counts as unknown. The check compares names only. It cannot detect your edits to a listed file or a stamp that already lists your own files. Empty subdirectories disappear with the version and do not appear in the list.
 
-Deletion needs directory handles opened without following symlinks, directory-relative renames and flock. A platform without them, such as Windows, refuses `--delete` before anything is touched; the dry run still prints the plan there, and exits 1 when a lock directory exists, since its locks cannot be checked.
+If any selected directory contains unknown files, `--delete` refuses the whole plan unless you pass `--include-unknown-files`. Move files you need to keep outside the version directory. Read the new plan before you confirm. Neither `--yes` nor `--include-orphans` gives permission to delete unknown files.
 
-Exit is 1 when the reference set is incomplete, when the data root cannot be fully read, when a fetch lock is held or cannot be checked, when an empty reference set blocks orphan deletion without the override, when deletion is refused at apply time because the tree changed since the plan or the platform cannot delete safely, when a confirmed target is kept or a removal fails, or when a confirmation is declined; a clean plan or a completed deletion exits 0. The command runs `fwl_io.plan_prune` and, after the confirmation, `fwl_io.apply_prune` on that plan; `fwl_io.prune_versions` plans and deletes in one call.
+### When deletion stops
+
+Deletion needs directory handles that exclude symbolic links, directory-relative renames, safe recursive removal and `flock`. On platforms without these facilities, such as Windows, you can still inspect the plan. A lock directory that the platform cannot check causes the dry run to fail.
+
+The following conditions prevent deletion across the tree.
+
+- A manifest fails to load or conflicts with another manifest, or a dataset's version directory cannot be determined. The list of versions in use is incomplete.
+- Part of the data root or a referenced version cannot be read. Prune checks inside referenced versions only for deletion, so the dry run can succeed first.
+- A fetch holds a lock anywhere on the tree, or a lock cannot be checked. The lock directory must be a plain directory and the entries must be regular files.
+- The plan includes a path outside the data root.
+
+### Fetch locks on shared trees
+
+Prune tries a shared, non-blocking lock on each lock file in read-only mode. It repeats the checks before each removal. The cost grows with both the number of lock files and the number of directories to remove.
+
+A warning about write or search access means that a fetch by this user can proceed without a lock. This can happen when a lock file is read-only, the lock directory lacks write or search permission, or the data root is read-only and has no lock directory yet. The warning alone does not stop deletion.
+
+A fetch can also proceed without a lock after a timeout or when locking is unavailable. On a filesystem without `flock`, remove stale files in `.fwl-io-locks` by hand only after all fetches stop. Use filelock 3.29.5 or later in every environment. With older versions, a process can hold a lock on a file whose name has disappeared.
+
+Locks can be local to a host, for example on NFS with `nolock` or `local_lock=flock`, or Lustre with `localflock`. On Linux NFS the check can release the same process's fetch lock. Never run prune and fetch in the same process.
+
+A fetch locks one file at a time, or an archive for the download and extraction. A local read needs no lock. Prune cannot detect a fetch between files or one that starts after the last check.
+
+### Between confirmation and removal
+
+Prune checks the installed manifests again. It removes only directories selected in both the confirmed plan and the new classification. A directory that disappeared is reported as gone. If a selected directory no longer qualifies or the list of unknown paths changes, prune keeps it and can still remove other approved directories.
+
+Each directory must remain inside the root on the same filesystem. It must be a plain directory, separate from referenced versions and free of links into it from those versions, even through a chain of links. Prune rejects mount points but cannot detect a bind mount of the same filesystem inside a version.
+
+Prune checks the stamp and files again, checks the locks and compares the directory and its parent by device and inode. It moves the directory into `.fwl-io-staging` under the data root. There it checks the directory identity and the unknown paths again before removal. If the checks fail, it tries to put the directory back. These checks cannot prevent a concurrent writer from changing the files after the last check.
+
+If removal fails part way, prune reports the staging path. Later plans list remnants. Recover files you need promptly. A later fetch can clear staging entries whose last modification was more than a day ago.
+
+### Exit status and Python functions
+
+A clean plan or successful deletion exits with status 0. Status 1 means an incomplete plan, a lock problem, a refused or failed deletion, a confirmed target that prune had to keep, or a declined confirmation. Refusals include unknown files without permission and orphan removal with an empty reference set without the override.
+
+The command calls `fwl_io.plan_prune` and passes the confirmed plan to `fwl_io.apply_prune`. Use `fwl_io.prune_versions` to plan and optionally delete in one call. Both deletion functions accept `include_unknown_files=True`.
 
 ## fwl-io mirror
 

@@ -525,15 +525,16 @@ class Fetcher:
             (self.target_dir / name).is_file() for name in self.registry
         )
 
-    def _extracted_files(self) -> list[Path]:
-        """Return the extracted data files under the version directory.
+    def _extracted_files(self, directory: Path | None = None) -> list[Path]:
+        """Return data files in the staged or installed archive tree.
 
         Only the stamp at the top of the directory is excluded. A deposit is
         free to ship a file of that name further down, and it belongs to the
         dataset like any other member.
         """
-        own_stamp = self.target_dir / _STAMP_FILENAME
-        return sorted(p for p in self.target_dir.rglob('*') if p.is_file() and p != own_stamp)
+        directory = directory or self.target_dir
+        own_stamp = directory / _STAMP_FILENAME
+        return sorted(p for p in directory.rglob('*') if p.is_file() and p != own_stamp)
 
     def _place_tree(self, src_dir: Path, target_dir: Path) -> None:
         """Move a fully extracted tree into its final location atomically.
@@ -671,9 +672,6 @@ class Fetcher:
         cached_archive = self._cached_archive(archive_name, known_hash)
         if cached_archive is None and self._copy_cached_tree():
             self._sources[archive_name] = f'cache:{resolve_cache_root()}'
-            self._archive_members = [
-                p.relative_to(self.target_dir).as_posix() for p in self._extracted_files()
-            ]
             self._write_stamp()
             return self._extracted_files()
 
@@ -693,18 +691,14 @@ class Fetcher:
             extract_dir = work / 'extracted'
             extract_dir.mkdir()
             extract_archive(Path(got), extract_dir, self.extract)
-            # Placement is outside the retrieval/extraction: a local failure
-            # (read-only tree, full disk) raises its own OSError, never a
-            # DownloadError or ArchiveError.
+            # The destination can acquire other files as soon as it is visible.
+            self._archive_members = [
+                p.relative_to(extract_dir).as_posix() for p in self._extracted_files(extract_dir)
+            ]
             self._place_tree(extract_dir, self.target_dir)
             self._sources[archive_name] = used_mirror
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        # Record the extracted member names so a later fetch can detect a member
-        # deleted from the tree and re-extract instead of serving it incomplete.
-        self._archive_members = [
-            p.relative_to(self.target_dir).as_posix() for p in self._extracted_files()
-        ]
         self._write_stamp()
         return self._extracted_files()
 
@@ -735,15 +729,22 @@ class Fetcher:
         members = self._stamp_members(cached_dir)
         if members is None:
             return False
-        if not all((cached_dir / m).is_file() for m in members):
-            return False
+        for member in members:
+            path = Path(member)
+            if path.is_absolute() or '..' in path.parts or path == Path(_STAMP_FILENAME):
+                return False
+            if not (cached_dir / path).is_file():
+                return False
         staging = self._staging_dir()
         work = Path(tempfile.mkdtemp(dir=staging))
         try:
             copied = work / 'tree'
-            shutil.copytree(cached_dir, copied)
-            (copied / _STAMP_FILENAME).unlink(missing_ok=True)
+            for member in members:
+                target = copied / member
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cached_dir / member, target)
             self._place_tree(copied, self.target_dir)
+            self._archive_members = members
         finally:
             shutil.rmtree(work, ignore_errors=True)
         log.info('copied dataset from shared cache %s', cache_root)

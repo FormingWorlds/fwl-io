@@ -58,8 +58,8 @@ from fwl_io.fs_guard import (
     _fs_is_case_insensitive,
     _hop_identities,
     _inside,
+    _inspect_leaf,
     _is_plain_dir,
-    _leaf_problem,
     _lock_problem,
     _lock_scan,
     _open_dir_below,
@@ -116,12 +116,12 @@ class PruneCandidate:
     unknown_files: tuple[str, ...] = ()
 
     def summary(self) -> str:
-        """One line naming the directory, its state, and its size on disk."""
+        """List the directory, state and size followed by any unknown files."""
         line = f'{self.rel}: {self.state}, {human_bytes(self.size)}'
         if self.detail:
             line += f', {self.detail}'
         if self.unknown_files:
-            line += ', unknown files: ' + ', '.join(map(repr, self.unknown_files))
+            line += ', unknown files:' + ''.join(f'\n  {name!r}' for name in self.unknown_files)
         return line
 
 
@@ -227,14 +227,12 @@ class PruneReport:
                 'pass the override to prune orphans anyway'
             )
         targets = _target_states(include_orphans=include_orphans)
-        if not include_unknown_files and any(
-            c.unknown_files for c in self.candidates if c.state in targets
-        ):
+        if not include_unknown_files and any(c.unknown_files for c in self._in_state(*targets)):
             return 'review unknown files before you pass --include-unknown-files'
         return None
 
     def summary(self) -> str:
-        """A short report: one line per version directory plus per-category totals."""
+        """Summarise the directories and unknown files with totals by category."""
         lines: list[str] = []
         if self.scan_error is not None:
             lines.append(f'DATA ROOT UNREADABLE, {self.scan_error}')
@@ -331,35 +329,38 @@ def _read_stamp_safely(directory: Path) -> dict | None:
 
 
 def _inspect_version(
-    path: Path, rel_parent: str, *, case_insensitive: bool
+    path: Path, rel: Path, *, case_insensitive: bool
 ) -> tuple[str | None, tuple[str, ...]]:
     """Check the stamp and return any obstacle and the names it cannot vouch for."""
-    stamp = _read_stamp_safely(path)
-    if stamp is None or stamp.get('record_id') != path.name.removeprefix('r'):
-        return 'has no matching stamp', ()
+    stamp = _read_stamp_safely(path) or {}
     subdir = stamp.get('subdir')
-    if not isinstance(subdir, str) or not _matches_subdir(
-        PurePosixPath(subdir).as_posix(), {rel_parent}, case_insensitive
+    if (
+        stamp.get('record_id') != rel.name.removeprefix('r')
+        or not isinstance(subdir, str)
+        or not _matches_subdir(
+            PurePosixPath(subdir).as_posix(), {rel.parent.as_posix()}, case_insensitive
+        )
     ):
         return 'has no matching stamp', ()
 
-    # An archive registry names the download. Only the member list describes
-    # the files on disk. A missing inventory cannot vouch for any file.
+    # An archive registry names the download. Only members describe the tree.
     if stamp.get('extract') is None:
         files = stamp.get('files')
-        known = set(files) if isinstance(files, dict) else set()
+        names = files.keys() if isinstance(files, dict) else ()
     else:
         members = stamp.get('members')
-        known = {m for m in members if isinstance(m, str)} if isinstance(members, list) else set()
-    unknown: set[str] = set()
-    problem = _leaf_problem(
+        names = members if isinstance(members, list) else ()
+    return _inspect_leaf(
         path,
         stamp_filename=_STAMP_FILENAME,
         version_pattern=_VERSION_DIR_PATTERN,
-        known=known,
-        unknown=unknown,
+        known={
+            PurePosixPath(name).as_posix()
+            for name in names
+            if isinstance(name, str) and not name.endswith('/')
+        },
+        case_insensitive=case_insensitive,
     )
-    return problem, tuple(sorted(unknown))
 
 
 @dataclass(frozen=True)
@@ -535,7 +536,7 @@ def _build(root: Path, *, for_delete: bool = False) -> _Build:
         )
         unknown = ()
         if state != REFERENCED:
-            problem, unknown = _inspect_version(path, rel_parent, case_insensitive=case_insensitive)
+            problem, unknown = _inspect_version(path, rel, case_insensitive=case_insensitive)
             if problem is not None:
                 state = UNRECOGNISED
         candidates.append(
@@ -691,20 +692,22 @@ def _remove_checked(
         return _refuse('contains a referenced version; not removed')
     if (before.st_dev, before.st_ino) in referenced_link_ids:
         return _refuse('a referenced file symlinks into this directory; not removed')
+
+    def _check_files(directory: Path) -> PruneCandidate | None:
+        """Check the original version name even after the move into staging."""
+        problem, unknown = _inspect_version(directory, rel, case_insensitive=case_insensitive)
+        if problem is not None:
+            return _refuse(f'{problem}; not removed')
+        if unknown != candidate.unknown_files:
+            return replace(_refuse('file list changed; not removed'), unknown_files=unknown)
+        return None
+
+    refusal = _check_files(path)
+    if refusal:
+        return refusal
     lock_problem = _lock_problem(root, lock_dirname=_LOCK_DIRNAME)
     if lock_problem is not None:
         return _refuse(f'{lock_problem}; not removed')
-    if not _unchanged(path, before, parent_fd, root, rel.parent.parts):
-        return _refuse('changed during prune; not removed')
-    problem, unknown = _inspect_version(
-        path, rel.parent.as_posix(), case_insensitive=case_insensitive
-    )
-    if problem is not None:
-        return _refuse(f'{problem}; not removed')
-    if unknown != candidate.unknown_files:
-        return replace(
-            candidate, state=REFUSED, unknown_files=unknown, detail='file list changed; not removed'
-        )
     staging = root / _STAGING_DIRNAME
     staged_name = f'prune-{uuid.uuid4().hex}'
     staged = staging / staged_name
@@ -732,12 +735,15 @@ def _remove_checked(
         except OSError as exc:
             return _failed(f'moved to {staged}, then could not be checked ({exc})')
         if (moved.st_dev, moved.st_ino) != (before.st_dev, before.st_ino):
-            # A different entry took the name after the checks: put it back.
+            refusal = _refuse('changed during prune; not removed')
+        else:
+            refusal = _check_files(staged)
+        if refusal:
             try:
                 os.rename(staged_name, name, src_dir_fd=staging_fd, dst_dir_fd=parent_fd)
             except OSError as exc:
                 return _failed(f'changed during prune; moved to {staged}, not put back ({exc})')
-            return _refuse('changed during prune; not removed')
+            return refusal
         try:
             shutil.rmtree(staged_name, dir_fd=staging_fd)
         except OSError as exc:
@@ -889,7 +895,7 @@ def prune_versions(
         include_unknown_files=include_unknown_files,
     )
     if refusal:
-        return _refused(report, refusal)
+        return _refused(report, refusal) if report.ok else report
     targets = _target_states(include_orphans=include_orphans)
     results = [
         _remove_one(
@@ -968,7 +974,8 @@ def apply_prune(
             report, f'the plan lists {stray.path}, outside {root}; it was built for another root'
         )
     build = _build(root, for_delete=True)
-    current = build.report()
+    # Apply global checks to the current tree, but consent only to the shown plan.
+    current = replace(build.report(), candidates=report.candidates)
     refusal = current.deletion_refusal(
         include_orphans=include_orphans,
         allow_empty_reference_set=allow_empty_reference_set,
