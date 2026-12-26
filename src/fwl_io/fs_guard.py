@@ -176,7 +176,12 @@ def _fs_is_case_insensitive(root: Path, *, may_write: bool = False) -> bool:
 
 
 def _leaf_problem(
-    path: Path, *, stamp_filename: str, version_pattern: re.Pattern[str]
+    path: Path,
+    *,
+    stamp_filename: str,
+    version_pattern: re.Pattern[str],
+    known: set[str],
+    unknown: set[str],
 ) -> str | None:
     """Why ``path`` is not a plain leaf directory, or ``None`` if it is.
 
@@ -185,7 +190,8 @@ def _leaf_problem(
     matching ``version_pattern`` (a further version directory this call did
     not expect), and no subdirectory on another filesystem, which ``rmtree``
     or a move would otherwise empty. Names are checked before descending, and
-    anything unreadable fails closed.
+    anything unreadable fails closed. Collect names outside the stamp in
+    ``unknown``. Links do not count as ordinary dataset files.
     """
     unreadable = False
 
@@ -203,6 +209,16 @@ def _leaf_problem(
             return 'contains a nested stamp'
         if any(version_pattern.fullmatch(d) for d in dirnames):
             return 'contains a nested version'
+        for name in filenames:
+            entry = current / name
+            rel = entry.relative_to(path).as_posix()
+            if rel == stamp_filename:
+                continue
+            try:
+                if rel not in known or not stat.S_ISREG(entry.lstat().st_mode):
+                    unknown.add(rel)
+            except OSError:
+                return 'cannot be fully read'
         keep = []
         for name in dirnames:
             try:
@@ -210,6 +226,7 @@ def _leaf_problem(
             except OSError:
                 return 'cannot be fully read'
             if stat.S_ISLNK(st.st_mode):
+                unknown.add((current / name).relative_to(path).as_posix())
                 continue
             if st.st_dev != device:
                 return 'contains a mount point'

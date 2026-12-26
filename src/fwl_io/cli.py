@@ -237,6 +237,7 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         return 0 if plan.ok else 1
     refusal = _delete_unsupported() or plan.deletion_refusal(
         include_orphans=args.include_orphans,
+        include_unknown_files=args.include_unknown_files,
         allow_empty_reference_set=args.allow_empty_reference_set,
     )
     if refusal is not None:
@@ -263,6 +264,7 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         plan,
         data_root=args.data_root,
         include_orphans=args.include_orphans,
+        include_unknown_files=args.include_unknown_files,
         allow_empty_reference_set=args.allow_empty_reference_set,
     )
     print(result.summary())
@@ -524,6 +526,11 @@ def main(argv: list[str] | None = None) -> int:
         '--include-orphans',
         action='store_true',
         help='also remove directories under a subdir no installed manifest knows',
+    )
+    p_prune.add_argument(
+        '--include-unknown-files',
+        action='store_true',
+        help='allow deletion of files outside the dataset stamp inventory',
     )
     p_prune.add_argument(
         '--yes', action='store_true', help='skip the interactive confirmation (for scripts)'

@@ -113,12 +113,15 @@ class PruneCandidate:
     state: str
     size: int = 0
     detail: str = ''
+    unknown_files: tuple[str, ...] = ()
 
     def summary(self) -> str:
         """One line naming the directory, its state, and its size on disk."""
         line = f'{self.rel}: {self.state}, {human_bytes(self.size)}'
         if self.detail:
             line += f', {self.detail}'
+        if self.unknown_files:
+            line += ', unknown files: ' + ', '.join(map(repr, self.unknown_files))
         return line
 
 
@@ -200,15 +203,17 @@ class PruneReport:
         )
 
     def deletion_refusal(
-        self, *, include_orphans: bool, allow_empty_reference_set: bool = False
+        self,
+        *,
+        include_orphans: bool,
+        allow_empty_reference_set: bool = False,
+        include_unknown_files: bool = False,
     ) -> str | None:
         """Why deletion may not proceed, or ``None`` if it may.
 
-        Checked in order: an incomplete reference set, an unreadable tree, a
-        held or untestable fetch lock, and, only when orphans are in scope, an empty
-        reference set without the explicit override. Every one of these makes
-        "not referenced" indistinguishable from "not yet proven referenced",
-        so each blocks deletion on its own.
+        A complete reference set, a readable tree and clear fetch locks are
+        required. Removing orphans from an empty reference set and removing
+        files outside the stamp each require separate permission.
         """
         if self.blocked:
             return f'the reference set is incomplete ({_INCOMPLETE})'
@@ -221,6 +226,11 @@ class PruneReport:
                 'no installed manifest declares any dataset; '
                 'pass the override to prune orphans anyway'
             )
+        targets = _target_states(include_orphans=include_orphans)
+        if not include_unknown_files and any(
+            c.unknown_files for c in self.candidates if c.state in targets
+        ):
+            return 'review unknown files before you pass --include-unknown-files'
         return None
 
     def summary(self) -> str:
@@ -320,24 +330,36 @@ def _read_stamp_safely(directory: Path) -> dict | None:
         return None
 
 
-def _has_matching_stamp(path: Path, rel_parent: str, *, case_insensitive: bool) -> bool:
-    """True when ``path`` carries the stamp a fetch wrote into this very directory.
-
-    The stamp must name the directory's own record id and, as its subdir,
-    ``rel_parent``: the directory's parent relative to the data root. A copy
-    of a fetched version elsewhere in the tree keeps its stamp, whose subdir
-    then names somewhere else, so the stamp does not vouch for the copy.
-    """
+def _inspect_version(
+    path: Path, rel_parent: str, *, case_insensitive: bool
+) -> tuple[str | None, tuple[str, ...]]:
+    """Check the stamp and return any obstacle and the names it cannot vouch for."""
     stamp = _read_stamp_safely(path)
     if stamp is None or stamp.get('record_id') != path.name.removeprefix('r'):
-        return False
+        return 'has no matching stamp', ()
     subdir = stamp.get('subdir')
-    if not isinstance(subdir, str):
-        return False
-    subdir = PurePosixPath(subdir).as_posix()
-    if case_insensitive:
-        return subdir.casefold() == rel_parent.casefold()
-    return subdir == rel_parent
+    if not isinstance(subdir, str) or not _matches_subdir(
+        PurePosixPath(subdir).as_posix(), {rel_parent}, case_insensitive
+    ):
+        return 'has no matching stamp', ()
+
+    # An archive registry names the download. Only the member list describes
+    # the files on disk. A missing inventory cannot vouch for any file.
+    if stamp.get('extract') is None:
+        files = stamp.get('files')
+        known = set(files) if isinstance(files, dict) else set()
+    else:
+        members = stamp.get('members')
+        known = {m for m in members if isinstance(m, str)} if isinstance(members, list) else set()
+    unknown: set[str] = set()
+    problem = _leaf_problem(
+        path,
+        stamp_filename=_STAMP_FILENAME,
+        version_pattern=_VERSION_DIR_PATTERN,
+        known=known,
+        unknown=unknown,
+    )
+    return problem, tuple(sorted(unknown))
 
 
 @dataclass(frozen=True)
@@ -511,16 +533,19 @@ def _build(root: Path, *, for_delete: bool = False) -> _Build:
             blocked,
             case_insensitive=case_insensitive,
         )
-        if state != REFERENCED and (
-            not _has_matching_stamp(path, rel_parent, case_insensitive=case_insensitive)
-            or _leaf_problem(
-                path, stamp_filename=_STAMP_FILENAME, version_pattern=_VERSION_DIR_PATTERN
-            )
-            is not None
-        ):
-            state = UNRECOGNISED
+        unknown = ()
+        if state != REFERENCED:
+            problem, unknown = _inspect_version(path, rel_parent, case_insensitive=case_insensitive)
+            if problem is not None:
+                state = UNRECOGNISED
         candidates.append(
-            PruneCandidate(path=path, rel=rel.as_posix(), state=state, size=_dir_size(path))
+            PruneCandidate(
+                path=path,
+                rel=rel.as_posix(),
+                state=state,
+                size=_dir_size(path),
+                unknown_files=unknown,
+            )
         )
     lock_problem, lock_warnings = _lock_scan(root, lock_dirname=_LOCK_DIRNAME, operation='prune')
     symlink_targets: set[Path] = set()
@@ -664,18 +689,22 @@ def _remove_checked(
         return _refuse('is a referenced version; not removed')
     if any(_inside(ref, path) for ref in referenced):
         return _refuse('contains a referenced version; not removed')
-    if not _has_matching_stamp(path, rel.parent.as_posix(), case_insensitive=case_insensitive):
-        return _refuse('has no matching stamp; not removed')
-    problem = _leaf_problem(
-        path, stamp_filename=_STAMP_FILENAME, version_pattern=_VERSION_DIR_PATTERN
-    )
-    if problem is not None:
-        return _refuse(f'{problem}; not removed')
     if (before.st_dev, before.st_ino) in referenced_link_ids:
         return _refuse('a referenced file symlinks into this directory; not removed')
     lock_problem = _lock_problem(root, lock_dirname=_LOCK_DIRNAME)
     if lock_problem is not None:
         return _refuse(f'{lock_problem}; not removed')
+    if not _unchanged(path, before, parent_fd, root, rel.parent.parts):
+        return _refuse('changed during prune; not removed')
+    problem, unknown = _inspect_version(
+        path, rel.parent.as_posix(), case_insensitive=case_insensitive
+    )
+    if problem is not None:
+        return _refuse(f'{problem}; not removed')
+    if unknown != candidate.unknown_files:
+        return replace(
+            candidate, state=REFUSED, unknown_files=unknown, detail='file list changed; not removed'
+        )
     staging = root / _STAGING_DIRNAME
     staged_name = f'prune-{uuid.uuid4().hex}'
     staged = staging / staged_name
@@ -806,6 +835,7 @@ def prune_versions(
     delete: bool = False,
     include_orphans: bool = False,
     allow_empty_reference_set: bool = False,
+    include_unknown_files: bool = False,
 ) -> PruneReport:
     """Plan a prune and, when ``delete`` is set, remove the proven-unreferenced set.
 
@@ -827,6 +857,9 @@ def prune_versions(
     include_orphans : bool
         Also remove orphaned version directories. Has no effect without
         ``delete``.
+    include_unknown_files : bool
+        Allow removal of files outside the stamp inventory. The list of
+        unknown files must still match the plan.
     allow_empty_reference_set : bool
         Permit an orphan-including run to proceed even when no installed
         manifest declares any dataset. Has no effect without ``delete`` and
@@ -848,11 +881,15 @@ def prune_versions(
     report = build.report()
     if unsupported is not None:
         return _refused(report, unsupported)
-    if not delete or report.deletion_refusal(
-        include_orphans=include_orphans, allow_empty_reference_set=allow_empty_reference_set
-    ):
-        # A dry run, or a run the reference set will not allow: report, do nothing.
+    if not delete:
         return report
+    refusal = report.deletion_refusal(
+        include_orphans=include_orphans,
+        allow_empty_reference_set=allow_empty_reference_set,
+        include_unknown_files=include_unknown_files,
+    )
+    if refusal:
+        return _refused(report, refusal)
     targets = _target_states(include_orphans=include_orphans)
     results = [
         _remove_one(
@@ -875,6 +912,7 @@ def apply_prune(
     *,
     include_orphans: bool = False,
     allow_empty_reference_set: bool = False,
+    include_unknown_files: bool = False,
 ) -> PruneReport:
     """Delete exactly the version directories a prior plan reported.
 
@@ -900,6 +938,9 @@ def apply_prune(
         be the same root the plan was built against.
     include_orphans : bool
         Also remove the orphaned version directories in the plan.
+    include_unknown_files : bool
+        Allow removal of files outside the stamp inventory. The list of
+        unknown files must still match the plan.
     allow_empty_reference_set : bool
         Permit an orphan-including apply to proceed even when the current
         reference set declares no dataset.
@@ -929,11 +970,13 @@ def apply_prune(
     build = _build(root, for_delete=True)
     current = build.report()
     refusal = current.deletion_refusal(
-        include_orphans=include_orphans, allow_empty_reference_set=allow_empty_reference_set
+        include_orphans=include_orphans,
+        allow_empty_reference_set=allow_empty_reference_set,
+        include_unknown_files=include_unknown_files,
     )
     if refusal:
         # The tree changed under us into a state the plan could not delete from.
-        return _refused(current, refusal, candidates=report.candidates)
+        return _refused(current, refusal)
     targets = _target_states(include_orphans=include_orphans)
     # A candidate must be a target both in the plan the caller confirmed and
     # in this call's fresh build: the plan bounds what may go, and the fresh
@@ -960,6 +1003,9 @@ def apply_prune(
             # Confirmed for deletion but no longer a target: kept, and not a clean run.
             detail = f'now {fresh.state}; not removed'
             results.append(replace(fresh, state=REFUSED, detail=detail))
+            continue
+        if fresh.unknown_files != c.unknown_files:
+            results.append(replace(fresh, state=REFUSED, detail='file list changed; not removed'))
             continue
         results.append(
             _remove_one(
