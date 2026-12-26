@@ -1,6 +1,10 @@
 # CLI reference
 
-The `fwl-io` command has fifteen subcommands. Failures are reported as concise messages on stderr (never a traceback) and exit with status 1; success exits 0. `check-mirrors`, `latest`, `mirror-status` and `mirror-sync` have further exit codes, which their sections give. With `FWL_IO_OFFLINE` set, every command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) exits 1 with the offline message before it connects. `sync` and `fetch <model>` aggregate per-dataset failures into a multi-line report, and a download failure lists every mirror attempt.
+Run `fwl-io --help` to list the commands. A manifest declares datasets and the models that use them. A registry lists the expected files and checksums for one dataset.
+
+Success returns 0. Most operation failures return 1. Invalid arguments can return 2. See each command for additional codes. Error messages normally go to standard error. Check commands print reports on standard output.
+
+Set `FWL_IO_OFFLINE` to `1`, `true`, `yes` or `on` to prevent network access. Other values leave downloads enabled. A command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) exits 1 with the offline message before it connects. See [Environment variables](environment.md).
 
 ## fwl-io sync
 
@@ -25,9 +29,11 @@ fwl-io fetch <model> [--data-root PATH] [--progress | --no-progress]
 fwl-io fetch --key <dotted.key> [--data-root PATH] [--progress | --no-progress]
 ```
 
-Fetches every dataset that lists `<model>` in its `required_by`, or with `--key` the one dataset of that key, through the same mirrors and checksum checks. With a model, all datasets are attempted and failures are aggregated into one report. With `--key`, the first file that cannot be fetched stops the command with exit 1, as does a stamp that cannot be written after the fetch (then `fwl-io path` could not confirm the dataset); on success it prints the number of files. `--data-root` overrides the `FWL_DATA` tree. `fwl-io fetch zalmoxis` downloads the ten shared interior tables and `interior.radial_profiles`, about 2.2 GB (measured on 2026-10-07).
+The model name matches `required_by` without regard to case. The command tries all matching datasets and reports failures together. Successful files stay in place. No match gives status 1. A manifest that fails to load affects all models. A conflict affects models that lose a dataset.
 
-A download progress bar shows by default when stderr is a terminal; `--progress` forces it on and `--no-progress` off. The bar needs the optional `tqdm` dependency (`pip install fwl-io[progress]`); without it, or when there is no stderr to draw on, the fetch runs with no bar.
+Use `--key` for one dataset, including one without consumers. The command stops at the first file failure. It also fails if it cannot confirm the completed fetch from its stamp. On success it prints the file count. Both forms use `--data-root` in preference to `FWL_DATA`.
+
+A download progress bar shows by default when stderr is a terminal; `--progress` forces it on and `--no-progress` off. The bar needs the optional `tqdm` dependency (`pip install "fwl-io[progress]"`); without it, or when there is no stderr to draw on, the fetch runs with no bar.
 
 ## fwl-io path
 
@@ -35,7 +41,7 @@ A download progress bar shows by default when stderr is a terminal; `--progress`
 fwl-io path <dotted.key> [--data-root PATH]
 ```
 
-Prints the version directory of a dataset, for example `$FWL_DATA/atmos_clim/spectral_files/dayspring/48/r15721749`, when a completed fetch left it in place: a current stamp and every registry file present (every recorded member for an archive dataset). Contents are not hashed again; `fwl-io check` does that. Otherwise it names the directory and the fetch command on stderr and exits 1. A key that no installed manifest declares, or a data root that does not exist, exits 1 too. Nothing is downloaded or written.
+Prints the version directory of a dataset, for example `$FWL_DATA/atmos_clim/spectral_files/dayspring/48/r15721749`, when a completed fetch left it in place: a current stamp and every registry file present (every recorded member for an archive dataset). This checks presence. Use `fwl-io cache check --key <dotted.key>` to verify plain files. Otherwise it names the directory and the fetch command on stderr and exits 1. A key that no installed manifest declares, or a data root that does not exist, exits 1 too. Nothing is downloaded or written.
 
 ## fwl-io check
 
@@ -43,15 +49,22 @@ Prints the version directory of a dataset, for example `$FWL_DATA/atmos_clim/spe
 fwl-io check <model> [--data-root PATH]
 ```
 
-Reports whether every dataset that lists `<model>` in its `required_by` is present and matches its registry, without downloading anything. Each file is reported in one of five states: `ok` (present, checksum matches), `missing`, `mismatch` (present, contents differ), `unreadable` (present, could not be read to be checked), or `present`. The last means the file is there and nothing was available to verify it against, which is the case for the members of an archive dataset: the registry pins the checksum of the archive, not of the files extracted from it, so such a dataset is reported `presence only`. That is not counted as a fault, since presence is all that is checkable there, but it is never reported as verification.
+Check the datasets selected by `required_by` without a download. The command can create a missing data root. In contrast, `path`, `prune` and `cache check` require an existing root.
 
-Two kinds of failure are reported apart from the datasets, because they call for different repairs. A manifest line means an installed package's manifest was left out, so nothing it declares was inspected: `MANIFEST FAILED TO LOAD` for a manifest that could not be read, which is always reported, since its datasets are unknown, and `MANIFEST NOT USED` for a manifest that conflicts with another installed manifest, which is reported only when the conflict drops a dataset `<model>` reads, the same condition under which `fwl-io fetch <model>` fails; `fwl-io list` reports every conflict. `NOT CHECKED` means the manifest was fine but one dataset could not be resolved, most often because its registry has not been generated yet; run `fwl-io sync` for it. Either is on its own enough to fail the check.
+Each dataset line gives the key, `ok` or `FAILED`, the file count and totals for any faults. The Python report gives individual file states.
 
-The report goes to stdout whatever the verdict, so a caller running this to find out what is wrong gets the detail and not only the exit status. Exit is 1 on any missing, corrupt or unreadable file, any manifest reported as above, any unresolvable dataset, or a model no manifest declares. The closing line says `all data present and verified` only when every file was compared against a digest; a sound tree holding a presence-only dataset closes with `all data present, N dataset(s) by presence only` instead, and still exits 0.
+- Plain files can be `ok`, `missing`, `mismatch` or `unreadable`. Checking reads the full contents to compare checksums.
+- For an archive the registry describes the packed file. Extracted members can be `present` without a checksum comparison. The line says `presence only`.
 
-Checking reads and hashes every file a plain dataset declares, so for those the cost is one full pass over the data: on a multi-gigabyte tree, or a shared cluster filesystem, expect it to take as long as reading that data once. An archive dataset costs far less, since its members have no digests to check and are only tested for presence.
+### Failures outside the file checks
 
-Nothing is downloaded and no dataset directory or file is written, which makes this safe to run against a tree another process is reading. Resolving the data root creates that root if it does not exist, as it does for every other subcommand. The equivalent Python entry point is `fwl_io.check_for`, whose `CheckReport.ok` is false when nothing was checked, so a model that matches no dataset can never read as a clean tree. `CheckReport.verified` is the stricter question, false whenever any part of the tree was checked by presence alone.
+| Message | What to check |
+| --- | --- |
+| `MANIFEST FAILED TO LOAD` | Repair the named provider. Its consumers are unknown, so this affects every model. |
+| `MANIFEST NOT USED` | Resolve a conflict that excludes data for this model. Use `fwl-io list` for all conflicts. |
+| `NOT CHECKED` | The dataset could not be resolved. Check whether its registry exists. |
+
+Any of these errors, a file fault or no matching dataset gives status 1. Otherwise the command exits 0. The closing line distinguishes `all data present and verified` from `all data present, N dataset(s) by presence only`. In Python, `check_for` returns a report. Its `ok` is false for an empty check. Its `verified` also requires a checksum comparison for every file.
 
 ## fwl-io cache
 
@@ -61,20 +74,26 @@ fwl-io cache fetch [--provider NAME ...] [--key DOTTED.KEY ...] [--data-root PAT
 fwl-io cache check [--provider NAME ...] [--key DOTTED.KEY ...] [--data-root PATH]
 ```
 
-Keys, fills and checks the data tree an `actions/cache` entry holds in a CI workflow. All three take the same selection: `--provider` adds every dataset of an installed manifest provider (the entry-point name `fwl-io list` prints in brackets, for example `mors`), sorted by key, and `--key` adds one dataset; both repeat, and their order does not change the key. A selection that is empty, names a dataset twice, or names a provider or key no usable manifest declares exits 1.
+Use these commands with `actions/cache` in GitHub Actions. Select datasets by repeating `--provider` for whole manifests or `--key` for individual keys. The provider name appears in brackets in the listing. An empty selection, duplicate dataset or unknown name gives status 1.
 
-`key` writes `key=<prefix><sha256>` and `restore-keys=<value>` to the file `GITHUB_OUTPUT` names, or to stdout when it is unset, and prints the key on stderr. The digest covers, per dataset in folder order, its folder below the data root, its extract kind and the checksums its registry pins, plus the fwl-io release that lays out the tree (the local version part after `+` left out), so the key moves when the data or its layout may have moved and stays put otherwise. The prefix holds 1 to 100 letters, digits, `.`, `_` and `-`, which keeps the key well below the 512 characters `actions/cache` takes; two selections cached in one repository need prefixes of which neither starts the other, or a restore can pick up the other selection's tree. `restore-keys` is the prefix: every manifest dataset has a Zenodo pin and so a version folder `r<record-id>`, a re-pinned dataset lands in a folder an older tree does not hold, and a fetch keeps a restored file only when its checksum matches, or an extracted archive tree only when its stamp records the same registry. Through the Python API (`fwl_io.cache_key`) a `Dataset` built without a Zenodo pin can be passed; its files would sit at the same path whatever the pin, so such a selection gets an empty `restore-keys` and a line on stderr naming the dataset. A workflow passes both outputs on:
+The cache key includes the prefix and a SHA-256 digest. The digest covers the release without its local suffix and each dataset's folder, extraction type and registry checksums in folder order. Selection order does not change it.
+
+Choose 1 to 100 ASCII letters, digits or characters from `._-` for the prefix. Use distinct prefixes so that neither starts with the other. The command writes `key` and `restore-keys` to `GITHUB_OUTPUT` or standard output. It prints the key on standard error.
+
+Manifest datasets use version folders. A prefix restore can therefore supply files from earlier pins alongside the current files. A Python caller can supply a dataset without a version. In that case `cache_key` returns an empty restore prefix and lists the keys in `unversioned`. Only the command prints a warning.
+
+This example uses a key from the shared manifest. Install fwl-io in the job first.
 
 ```yaml
 - id: cachekey
-  run: fwl-io cache key --prefix mors-fwl-data- --provider mors
+  run: fwl-io cache key --prefix curves-fwl-data- --key interior.melting_curves.wolf_bower_2018
 - uses: actions/cache@v4
   with:
     path: ${{ github.workspace }}/fwl_data
     key: ${{ steps.cachekey.outputs.key }}
     restore-keys: ${{ steps.cachekey.outputs.restore-keys }}
-- run: fwl-io cache fetch --provider mors --data-root ${{ github.workspace }}/fwl_data
-- run: fwl-io cache check --provider mors --data-root ${{ github.workspace }}/fwl_data
+- run: fwl-io cache fetch --key interior.melting_curves.wolf_bower_2018 --data-root ${{ github.workspace }}/fwl_data
+- run: fwl-io cache check --key interior.melting_curves.wolf_bower_2018 --data-root ${{ github.workspace }}/fwl_data
 ```
 
 `actions/cache` saves an entry only on an exact-key miss and never saves over one it hit, so `fetch` runs every time: on a complete tree it downloads nothing, and after a restore from an older entry it completes the tree before the save. A restored tree keeps the version folders of older pins beside the new ones until `fwl-io prune` removes them. `check` then reports each dataset as `<folder>: <found>/<expected> files ok` (`present` for an archive dataset, whose members are checked for presence only, and `faulty` when a file is missing or differs) and exits 1 on any fault; a data root that does not exist exits 1 and is not created.
@@ -228,21 +247,35 @@ The command calls `fwl_io.plan_prune` and passes the confirmed plan to `fwl_io.a
 ## fwl-io mirror
 
 ```bash
-DATAVERSE_TOKEN=... fwl-io mirror <zenodo-doi> --collection <alias> \
-    [--dataverse-url URL] [--contact-email EMAIL] [--subject SUBJECT] \
+fwl-io mirror <zenodo-doi> --collection <alias> \
+    [--dataverse-url URL] [--contact-name NAME] [--contact-email EMAIL] [--subject SUBJECT] \
     [--file NAME ...] [--licence NAME] [--into PERSISTENT_ID] [--no-publish] [--dry-run]
 ```
 
-Mirrors a pinned Zenodo deposit to a Dataverse collection. The deposit must be an accepted record of a Zenodo community of the framework ([the rule](../How-to/add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)): any other record is refused before a Dataverse write, also with `--dry-run` and `--into`. For an accepted record it downloads and checksum-verifies the deposit's files, creates a matching Dataverse dataset with citation metadata taken from the Zenodo record, uploads the files byte-identically (tabular ingest disabled), and by default publishes the dataset, then prints the Dataverse DOI to add to the consuming manifest. The API token is read from the `DATAVERSE_TOKEN` environment variable, never a command-line argument. A contact email (`--contact-email`) is required to create a dataset; only `--dry-run`, which makes no Dataverse writes, is exempt. `--subject` is validated by the server when the dataset is created, so a value outside the target installation's citation vocabulary is rejected then. `--dry-run` performs the download and metadata mapping only, making no Dataverse changes; `--no-publish` leaves the created dataset as a private draft. `--file NAME` restricts the mirror to that file of the deposit; repeat it for several files. Without `--file`, every file of the deposit is mirrored, and a name the deposit does not hold is an error. Files go one at a time (download, upload, check, delete the local copy), 60 s apart. A failure once a file has reached the draft keeps it and names the missing files; `--into PERSISTENT_ID` finishes such a draft (a never-published draft of the same record): it keeps a file of the Zenodo name and size, and of the registry checksum where the draft lists one of that type, without a download (where the draft lists another checksum type, as DataverseNL does, only the size is compared, so check the contents before a publish), sends missing and differing files, removes files the Zenodo record does not hold, needs no contact email, never publishes (use `mirror-publish`), refuses `--dry-run`, and never deletes the draft. `--licence NAME` gives a new draft the Dataverse license of that name in place of the one matched from the Zenodo record, for a record whose author licenses it so; the draft's description then names it and the Zenodo licence field. It needs `--no-publish`, so the draft is reviewed first, needs a record with exactly one Zenodo license entry, and is refused when that license matches one or more licenses the server lists. Without it the license always comes from the Zenodo record. See [Mirror a deposit to Dataverse](../How-to/mirror_dataset.md).
+**A direct creation publishes by default.** Choose `--no-publish` to inspect a private draft first. The [community rule](../How-to/add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo) applies even to a dry run and draft completion.
+
+| Operation | Credentials and effect |
+| --- | --- |
+| `--dry-run` | Download and map metadata without a token, contact email or Dataverse write. |
+| New dataset | Set `DATAVERSE_TOKEN` and supply `--contact-email`. The client checks each download, uploads it with tabular ingest disabled and prints the DOI on success. |
+| `--into PERSISTENT_ID` | Set `DATAVERSE_TOKEN`. Complete a never-published draft of this record without a new contact email. This cannot publish or run with `--dry-run`. |
+
+`--dataverse-url` selects the server, by default `https://dataverse.nl`. The default `--contact-name` is `PROTEUS Framework`. The default `--subject` is `Astronomy and Astrophysics`. The server validates the subject on creation.
+
+Repeat `--file NAME` to select files. Without it the command mirrors the full deposit. An unknown name fails. For an author-approved licence override, supply `--licence NAME` with `--no-publish`. This requires one unmatched Zenodo licence and excludes `--into` and `--dry-run`.
+
+See [Mirror a deposit](../How-to/mirror_dataset.md) for transfer checks, file replacement, retry intervals and draft recovery. Check the draft contents before publication, especially when only file sizes could be compared.
 
 ## fwl-io mirror-publish
 
 ```bash
-DATAVERSE_TOKEN=... fwl-io mirror-publish <persistent-id> \
+fwl-io mirror-publish <persistent-id> \
     [--dataverse-url URL] [--version-type VERSION_TYPE]
 ```
 
-Publishes an existing Dataverse draft by its persistent id. A dataset that is published already exits 1 with "already published". For a draft, the command first checks the Zenodo record that the source note of the description names, and exits 1 without a publish when that check fails ([The check before a publish](../How-to/mirror_dataset.md#publishing-a-reviewed-draft)). Otherwise it publishes: it never creates a dataset, so it is the second step of a create-draft-then-publish workflow, run once a draft created by `fwl-io mirror --no-publish` has been reviewed. `<persistent-id>` must be of the form `doi:<prefix>/<suffix>`, for example `doi:10.34894/EXAMPLE`. The API token is read from the `DATAVERSE_TOKEN` environment variable, never a command-line argument. `--version-type` is `major` by default and accepts only `major` or `minor`. Fails clearly if the dataset is already published or the persistent id does not resolve to a draft. See [Mirror a deposit to Dataverse](../How-to/mirror_dataset.md).
+Set `DATAVERSE_TOKEN` to publish a reviewed draft. Pass its persistent identifier, for example `doi:10.34894/EXAMPLE`. The server option `--dataverse-url` defaults to `https://dataverse.nl`. Use `major` (default) or `minor` for `--version-type`.
+
+The command creates no dataset. It exits 1 if the dataset is already published, the draft cannot be found or the [source check](../How-to/mirror_dataset.md#publishing-a-reviewed-draft) fails.
 
 ## fwl-io mirror-status
 
@@ -263,11 +296,34 @@ Checks that the Zenodo record each dataset pins is the newest version of that re
 ## fwl-io mirror-sync
 
 ```bash
-DATAVERSE_TOKEN=... fwl-io mirror-sync --collection <alias> \
+fwl-io mirror-sync --collection <alias> \
     [--dataverse-url URL] [--contact-name NAME] [--contact-email EMAIL] [--dry-run]
 ```
 
-Creates a draft mirror for one Zenodo record that has none. When a manifest is left out of discovery it prints only the FAIL line of each one, as `fwl-io mirror-status` prints them, and stops. Otherwise it prints the `fwl-io mirror-status` report, lists the datasets of the collection (with the token, so that drafts are seen) and sorts each dataset without a pin: `SKIPPED` when its Zenodo record has a newer version, which needs a new pin in the manifest first, is in no community of the framework, or could not be read; `PIN MISSING` when the record already has a published mirror, either one another dataset pins or one in the collection, with the `fwl-io mirror-pin` command to run; `WAITING` when the collection holds a dataset of the record that is not published, listed with its state (a draft to review and publish, or one to look at by hand). A dataset of the collection whose description names no Zenodo record in a source note, or several, is filed under no record and gets a `NOT FILED` line. The first record left gets a draft, created as `fwl-io mirror --no-publish` creates it and holding the files every dataset of that record asks for (the whole record when one of them names no files). One draft is created per run, and such a run needs `--contact-email`. The draft is then checked: it must be a draft with a license and a source note that names this record and no other (the rule of the check before a publish), hold exactly those files, and each file, downloaded from Dataverse, must have the Zenodo checksum and the checksum Dataverse lists. `--dry-run` stops before the creation and says which record a run would take. The command never publishes and never edits a manifest; the only dataset it deletes is the draft of its own run when the creation fails before a file has reached it. A listing or a creation that fails is a `FAIL` line after the lines already gathered. A record that the mirror refuses before a draft exists (a license that the server does not list, for example) gets a `FAIL draft` line that ends with `no draft was created`, and the next record gets its turn; the exit is then 1, also when a later draft is verified. A creation that fails once a file has reached the draft keeps the draft, and the line names it; a draft without files that could not be deleted is named in the `FAIL draft` line when the error behind it is a `ValueError` ("was created and could not be deleted: delete it by hand") and in the log only for another error, so look in the collection after a `FAIL draft` line that does not end with `no draft was created`. A check that cannot run (a failed download, for example) counts as not verified, and the line still names the draft. The token is sent to the Dataverse server only: a file download that the server redirects to a storage server is read there without it, and no other request that carries the token follows a redirect. Exit is 0 when there was nothing to create, or the draft is verified; 1 when a manifest was left out, offline mode is active, the listing or the creation failed, or the draft is not verified; 3 when nothing failed but a Zenodo record could not be read. The listing comes from the Dataverse search index, which can lag a dataset created seconds ago; a listing whose size differs from the count the server gives is an error.
+This command creates at most one draft and never publishes or edits a manifest. Set `DATAVERSE_TOKEN` even with `--dry-run` so that the listing includes private drafts. Set `--contact-email` for creation. The default server is `https://dataverse.nl` and the default contact name is `PROTEUS Framework`.
+
+If discovery excludes a manifest, the command prints the manifest failures and stops. Otherwise it prints the status report and checks the collection. The search index can lag a recent creation. A listing whose size differs from the server count is an error.
+
+| Line | Meaning |
+| --- | --- |
+| `SKIPPED` | A newer version exists, the record lacks community acceptance or Zenodo could not be read. |
+| `PIN MISSING` | Another pin or the collection identifies a published mirror. Check the suggested pin command. |
+| `WAITING` | Inspect an unpublished dataset in the collection. |
+| `NOT FILED` | The source note identifies no unique Zenodo record. |
+
+### Draft selection and verification
+
+The first eligible record supplies the files requested by all its datasets. One unrestricted dataset selects the entire deposit. A dry run identifies the record without creating the draft.
+
+The check requires a draft, a licence, one matching source record and exactly the selected files. Each download must match the checksums from Zenodo and Dataverse. A storage redirect receives no token. Other requests with the token do not follow redirects.
+
+### Failure and exit status
+
+A refusal before creation can let another record proceed. A `FAIL draft` line ending in `no draft was created` identifies such a failure. Otherwise inspect the log and collection. The client can remove its own empty draft on failure. If a file arrived it keeps the draft. An incomplete check leaves the draft unverified.
+
+- 0 means no draft was needed, a dry run succeeded or the new draft passed verification.
+- 1 means a manifest, listing, creation or verification failed, or offline mode prevented the operation. A later successful draft does not cancel a failure.
+- 3 indicates an unreadable Zenodo record with no other failure.
 
 ## fwl-io mirror-pin
 

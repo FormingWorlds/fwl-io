@@ -40,10 +40,11 @@ TEXTS = (
     'src/fwl_io/paths.py',
 )
 ROOT = Path(__file__).resolve().parents[1]
-DATA_CLAUSE = (
+FETCH_ERRORS = (
     'a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing'
-    ' or corrupt data file instead of a download, a model fetch (`fetch_for`,'
-    ' `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`,'
+    ' or corrupt data file instead of a download',
+    'a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one'
+    ' `RuntimeError`',
 )
 
 
@@ -262,8 +263,9 @@ def test_cli_and_texts_list_the_same_network_commands():
         r'|exits 1 with the offline message)\s+before\s+it\s+connects'
     )
     for name in TEXTS:
-        lists = clause.findall((ROOT / name).read_text())
-        assert len(lists) == (2 if name == 'README.md' else 1), name
+        text = re.sub(r'\s+', ' ', (ROOT / name).read_text())
+        lists = clause.findall(text)
+        assert len(lists) == 1, name
         for found in lists:
             assert re.findall(r'[a-z-]+', found) == list(NETWORK_COMMANDS), name
 
@@ -274,7 +276,8 @@ def test_texts_name_the_error_of_each_fetch_route():
         if name == 'docs/Reference/cli.md':
             continue
         text = re.sub(r'\s+', ' ', (ROOT / name).read_text()).replace('``', '`')
-        assert text.count(DATA_CLAUSE) == (2 if name == 'README.md' else 1), name
+        for clause in FETCH_ERRORS:
+            assert text.count(clause) + text.count(clause[0].upper() + clause[1:]) == 1, name
 
 
 def test_the_api_index_lists_every_public_name():

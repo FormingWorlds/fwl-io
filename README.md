@@ -50,11 +50,11 @@ fwl-io reads its shared manifest and those supplied by installed packages throug
 
 The fetcher checks local files first. For a download it tries Zenodo, then the optional Dataverse mirror. It checks the download against the committed registry before installation. For a single tar or zip archive it extracts the contents and discards the archive. A per-file lock limits duplicate downloads where the filesystem supports it.
 
-Set `FWL_IO_OFFLINE=1` to use local data. An explicit `offline` argument to a fetch takes precedence. Set `FWL_DATA_CACHE` separately to let the fetcher look for files in a read-only group copy before it tries a download.
+Set `FWL_IO_OFFLINE=1` to use local data. An explicit `offline` argument to a fetch takes precedence. If you set `FWL_DATA_CACHE`, the fetcher can copy data from that folder even offline. Without a local or cached copy, the following errors apply.
 
-- A file fetch raises `OfflineDataError` if it cannot supply a required file or archive tree offline.
-- `fetch_for` collects failures across the model's datasets and raises `RuntimeError`. The command exits with status 1 on failure.
-- Operations that require a connection, such as registry synchronisation, raise `OfflineModeError` in offline mode.
+- A file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download.
+- A model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`.
+- A command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects.
 
 ## Adding a dataset
 

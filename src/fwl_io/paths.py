@@ -16,10 +16,15 @@ tree (for example a group-shared directory on a cluster). It is searched
 before any download is attempted and is never written to.
 
 ``FWL_IO_OFFLINE`` selects offline mode for ``1``, ``true``, ``yes`` or ``on``.
-An explicit fetch argument takes precedence. A file fetch that cannot
-supply the data offline raises ``OfflineDataError``. A model fetch collects
-failures in a ``RuntimeError``. Network operations such as registry
-synchronisation raise ``OfflineModeError`` before they connect.
+An explicit fetch argument takes precedence.
+
+- A file fetch (``Fetcher.fetch``, ``Fetcher.fetch_all``) raises ``OfflineDataError``
+  for a missing or corrupt data file instead of a download.
+- A model fetch (``fetch_for``, ``fwl-io fetch <model>``) reports each failed dataset
+  in one ``RuntimeError``.
+- A command that needs the network (``sync``, ``mirror``, ``mirror-publish``,
+  ``mirror-sync``, ``mirror-pin``, ``check-mirrors``, ``mirror-status``, ``latest``)
+  raises ``OfflineModeError`` before it connects.
 """
 
 from __future__ import annotations

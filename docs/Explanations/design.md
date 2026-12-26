@@ -26,9 +26,11 @@ A fetch needs a data root, either an explicit path or `FWL_DATA`. A default in a
 
 A fetch can supply data from the local tree or copy it from `FWL_DATA_CACHE`. Set `FWL_IO_OFFLINE=1` to prevent downloads unless a caller explicitly requests online access.
 
-- A file fetch raises `OfflineDataError` when it cannot supply the file. For an archive the error identifies the version folder.
-- A model fetch collects dataset failures in one `RuntimeError`.
-- Registry and mirror operations that need a network connection raise `OfflineModeError` in offline mode.
+- A file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download.
+- A model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`.
+- A command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects.
+
+For an archive, the offline error identifies the version folder.
 
 ## Inspect data without a fetch
 
