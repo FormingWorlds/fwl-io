@@ -53,11 +53,13 @@ directory, with the tree moved into place atomically. The archive is not kept.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -397,6 +399,15 @@ class Fetcher:
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(staged, target)
 
+    @contextmanager
+    def _staged_file(self):
+        """Keep partial writes outside the dataset and preserve the placement result."""
+        work = Path(tempfile.mkdtemp(dir=self._staging_dir()))
+        try:
+            yield work / 'data'
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
     def _fetch_from_cache(self, fname: str, known_hash: str, target: Path) -> Path | None:
         cache_root = resolve_cache_root()
         if cache_root is None:
@@ -404,14 +415,9 @@ class Fetcher:
         cache_file = cache_root / self.rel_dir / fname
         if not cache_file.is_file() or not _hash_matches(cache_file, known_hash):
             return None
-        staging = self._staging_dir()
-        with tempfile.NamedTemporaryFile(dir=staging, delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-        try:
+        with self._staged_file() as tmp_path:
             shutil.copyfile(cache_file, tmp_path)
             self._place(tmp_path, target)
-        finally:
-            tmp_path.unlink(missing_ok=True)
         log.info('fetched %s from shared cache %s', fname, cache_root)
         self._sources[fname] = f'cache:{cache_root}'
         return target
@@ -489,17 +495,26 @@ class Fetcher:
         raise DownloadError(f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors))
 
     def _download(self, fname: str, known_hash: str, target: Path) -> Path:
-        staging = self._staging_dir()
-        tmp_dir = Path(tempfile.mkdtemp(dir=staging))
-        try:
-            got, used_mirror = self._retrieve_from_mirrors(fname, known_hash, tmp_dir)
-            # Placement is outside the retrieval: a local failure (read-only
-            # tree, full disk) raises its own OSError, never a DownloadError.
+        with self._staged_file() as fallback:
+            # Keep registry names in a different directory from the permission sample.
+            download = fallback.parent / 'download'
+            download.mkdir()
+            got, used_mirror = self._retrieve_from_mirrors(fname, known_hash, download)
+            with fallback.open('xb') as fh:
+                mode = stat.S_IMODE(os.fstat(fh.fileno()).st_mode) & 0o666
+                try:
+                    if stat.S_IMODE(os.stat(got).st_mode) != mode:
+                        os.chmod(got, mode)
+                except OSError as exc:
+                    if exc.errno not in (errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.ENOSYS):
+                        raise
+                    log.warning('cannot set permissions for %s (%s), copying instead', fname, exc)
+                    with open(got, 'rb') as source:
+                        shutil.copyfileobj(source, fh)
+                    got = str(fallback)
             self._place(got, target)
             self._sources[fname] = used_mirror
             return target
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def fetch_all(self, offline: bool | None = None) -> list[Path]:
         """Fetch every registry file, then stamp the version directory.
@@ -816,21 +831,12 @@ class Fetcher:
             # tree is still complete without re-hashing every file.
             record['members'] = sorted(self._archive_members)
         payload = json.dumps(record, indent=2, sort_keys=True) + '\n'
-        tmp_path: Path | None = None
         try:
-            self.target_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                'w', dir=self.target_dir, prefix='.fwl-io-stamp-', suffix='.tmp', delete=False
-            ) as fh:
-                fh.write(payload)
-                tmp_path = Path(fh.name)
-            os.replace(tmp_path, stamp)
-            tmp_path = None
+            with self._staged_file() as tmp_path:
+                tmp_path.write_text(payload, encoding='utf-8')
+                self._place(tmp_path, stamp)
         except OSError as exc:
             log.warning('could not write provenance stamp %s: %s', stamp, exc)
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
 
     def provenance(self) -> list[dict[str, str]]:
         """Return (file, source, checksum) records for run-provenance manifests.

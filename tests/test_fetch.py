@@ -1,14 +1,18 @@
+import errno
 import hashlib
 import io
 import json
 import logging
+import multiprocessing as mp
+import os
 import socket
 import ssl
+import stat
 import tarfile
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pooch
 import pytest
@@ -49,6 +53,175 @@ def test_download_verify_and_place(sample_files, tmp_path):
     assert not list(path.parent.glob('tmp*')), 'no temporary files in the dataset dir'
     staging = tmp_path / '.fwl-io-staging'
     assert not any(staging.iterdir()), 'staging is empty after a clean fetch'
+
+
+def _fetch_under_mask(mask, base_url, registry, archive, root):
+    """Fetch in a child so the mask cannot affect the test runner."""
+    os.umask(mask)
+    _fetcher(base_url, registry, root / 'web', zenodo=ZENODO).fetch_all()
+    _archive_fetcher(base_url, archive, root / 'archive', 'zip').fetch_all()
+    with patch('os.chmod', side_effect=PermissionError(errno.EPERM, 'unavailable')):
+        _fetcher(base_url, registry, root / 'fallback', zenodo=ZENODO).fetch_all()
+    (root / 'web' / VERSIONED / 'beta.dat').chmod(0o640)
+    os.environ['FWL_DATA_CACHE'] = str(root / 'web')
+    _fetcher(base_url, registry, root / 'offline', zenodo=ZENODO).fetch_all(offline=True)
+
+
+@pytest.mark.parametrize(('mask', 'expected'), [(0o002, 0o664), (0o022, 0o644), (0o077, 0o600)])
+def test_new_plain_files_and_stamps_follow_umask(
+    sample_files, http_server, tmp_path, mask, expected
+):
+    """Downloads, cache copies and stamps get normal file permissions."""
+    base_url, registry = sample_files
+    archive = _serve_archive(http_server[1], 'tracks.zip', ARCHIVE_MEMBERS, 'zip')
+    worker = mp.get_context('spawn').Process(
+        target=_fetch_under_mask, args=(mask, base_url, registry, archive, tmp_path)
+    )
+    worker.start()
+    worker.join(30)
+    if worker.is_alive():
+        worker.terminate()
+        worker.join()
+    assert worker.exitcode == 0
+    files = [
+        tmp_path / source / VERSIONED / '.fwl-io.json' for source in ('web', 'offline', 'archive')
+    ]
+    for source in ('web', 'offline', 'fallback'):
+        data = tmp_path / source / VERSIONED / 'alpha.dat'
+        assert data.read_bytes() == b'0.1 0.2 0.3\n'
+        files.append(data)
+        assert not any((tmp_path / source / '.fwl-io-staging').iterdir())
+    assert stat.S_IMODE((tmp_path / 'web' / VERSIONED / 'beta.dat').stat().st_mode) == 0o640
+    files.append(tmp_path / 'offline' / VERSIONED / 'beta.dat')
+    assert files[-1].read_bytes() == (tmp_path / 'web' / VERSIONED / 'beta.dat').read_bytes()
+    assert not any((tmp_path / 'archive' / '.fwl-io-staging').iterdir())
+    assert [stat.S_IMODE(path.stat().st_mode) for path in files] == [expected] * len(files)
+
+
+def test_repeat_fetch_preserves_private_modes(sample_files, tmp_path):
+    """A local hit leaves a private file and its stamp alone."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
+    paths = [*fetcher.fetch_all(), tmp_path / VERSIONED / '.fwl-io.json']
+    contents = {path: path.read_bytes() for path in paths}
+    for path in paths:
+        path.chmod(0o600)
+    fetcher.fetch_all(offline=True)
+    for path in paths:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert path.read_bytes() == contents[path]
+
+
+def test_stamp_stays_outside_the_dataset_until_publication(sample_files, tmp_path, monkeypatch):
+    """An interrupted stamp write must leave no temporary file among the data."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
+    stamp = tmp_path / VERSIONED / '.fwl-io.json'
+    replace = os.replace
+    staged = []
+
+    def interrupt(source, target):
+        """Inspect the temporary file just before publication."""
+        if Path(target) == stamp:
+            staged.append(Path(source))
+            assert json.loads(staged[0].read_text())['record_id'] == RECID
+            raise OSError('stamp unavailable')
+        return replace(source, target)
+
+    monkeypatch.setattr(os, 'replace', interrupt)
+    paths = fetcher.fetch_all()
+    assert len(staged) == 1 and staged[0].is_relative_to(tmp_path / '.fwl-io-staging')
+    assert set(stamp.parent.iterdir()) == set(paths)
+    assert not staged[0].exists()
+
+
+def test_stamp_cleanup_cannot_hide_interrupt(sample_files, tmp_path, monkeypatch):
+    """A cleanup error must not suppress a cancellation of the fetch."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
+    fetcher.fetch_all()
+    stamp = fetcher.target_dir / '.fwl-io.json'
+    stamp.unlink()
+    monkeypatch.setattr(os, 'replace', Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(Path, 'unlink', Mock(side_effect=PermissionError))
+    with pytest.raises(KeyboardInterrupt):
+        fetcher.fetch_all(offline=True)
+    assert not stamp.exists()
+
+
+def test_download_on_a_mount_without_chmod(sample_files, tmp_path, monkeypatch):
+    """A verified download can still use the mode of a newly created file."""
+    base_url, registry = sample_files
+    reference = tmp_path / 'normal'
+    reference.write_bytes(b'0.1 0.2 0.3\n')
+
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
+    target = _fetcher(base_url, registry, tmp_path).fetch('alpha.dat')
+    assert target.read_bytes() == reference.read_bytes()
+    assert target.stat().st_mode == reference.stat().st_mode
+
+
+def test_download_propagates_disk_errors(sample_files, tmp_path, monkeypatch):
+    """A disk error during permission changes must stop publication."""
+    base_url, registry = sample_files
+    sample = tmp_path / 'sample'
+    sample.write_bytes(b'0.1 0.2 0.3\n')
+    sample.chmod(0o700)
+    fetcher = _fetcher(base_url, registry, tmp_path)
+    monkeypatch.setattr(
+        fetcher, '_retrieve_from_mirrors', Mock(return_value=(str(sample), base_url))
+    )
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=OSError(errno.EIO, 'disk error')))
+    with pytest.raises(OSError, match='disk error'):
+        fetcher.fetch('alpha.dat')
+    assert not (fetcher.target_dir / 'alpha.dat').exists()
+
+
+@pytest.mark.parametrize('error', [errno.ENOTEMPTY, errno.EPERM])
+def test_cache_cleanup_failure_after_placement(sample_files, tmp_path, monkeypatch, error):
+    """An unavailable staging directory cannot invalidate a completed copy."""
+    base_url, registry = sample_files
+    cache = tmp_path / 'cache'
+    source = _fetcher(base_url, registry, cache).fetch('alpha.dat')
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+
+    monkeypatch.setattr(os, 'rmdir', Mock(side_effect=OSError(error, 'cannot remove')))
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
+    fetcher = _fetcher(base_url, registry, tmp_path / 'data')
+    target = fetcher.fetch('alpha.dat', offline=True)
+    assert os.rmdir.called
+    assert target.read_bytes() == source.read_bytes()
+    assert any(r['source'] == f'cache:{cache}' for r in fetcher.provenance())
+
+
+def test_matching_download_mode_needs_no_copy(sample_files, tmp_path, monkeypatch):
+    """A mount that rejects chmod can still place an unchanged download directly."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path)
+    sample = tmp_path / 'sample'
+    sample.write_bytes(b'0.1 0.2 0.3\n')
+    inode = sample.stat().st_ino
+    monkeypatch.setattr(
+        fetcher, '_retrieve_from_mirrors', Mock(return_value=(str(sample), base_url))
+    )
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
+    target = fetcher.fetch('alpha.dat')
+    assert target.read_bytes() == b'0.1 0.2 0.3\n'
+    assert target.stat().st_ino == inode
+
+
+@pytest.mark.parametrize('name', ['.MODE', 'data', 'download', '0' * 32])
+def test_registry_name_can_match_a_temporary_name(http_server, tmp_path, name):
+    """A registry name cannot collide with the permission sample."""
+    import uuid
+
+    base_url, root = http_server
+    (root / name).write_bytes(b'data')
+    registry = {name: 'sha256:' + hashlib.sha256(b'data').hexdigest()}
+    with patch('uuid.uuid4', return_value=uuid.UUID(int=0)):
+        path = _fetcher(base_url, registry, tmp_path).fetch(name)
+    assert path.name == name
+    assert path.read_bytes() == b'data'
 
 
 def test_fetch_cleans_its_stale_files_but_spares_prune_remnants(sample_files, tmp_path):
@@ -189,6 +362,7 @@ def test_local_placement_failure_is_not_a_mirror_failure(sample_files, tmp_path)
     try:
         with pytest.raises(PermissionError):
             fetcher.fetch('alpha.dat')
+        assert not any((tmp_path / '.fwl-io-staging').iterdir())
     finally:
         blocker.chmod(0o755)
 
