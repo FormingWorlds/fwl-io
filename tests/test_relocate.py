@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from pathlib import Path
 
 import pytest
 
@@ -340,6 +341,31 @@ def test_relocate_counts_a_second_hard_link_as_extra(tmp_path, monkeypatch):
     os.link(root / LEGACY / 'notes.txt', root / LEGACY / 'other')
     report = plan_relocations(data_root=root)
     assert not report.redundant and 'extra: other' in report.entries[0].detail
+
+
+@pytest.mark.parametrize('hard_link', [True, False])
+def test_an_extra_file_differs_from_another_spelling(tmp_path, monkeypatch, hard_link):
+    """A volume can keep upper and lower case apart but join the two forms of an accent."""
+    from fwl_io import relocate
+
+    held, disk, other = 'caf\u00e9', 'cafe\u0301', 'CAF\u00c9'
+    (tmp_path / disk).write_bytes(b'data')
+    if (tmp_path / other).exists():
+        pytest.skip('upper and lower case name one file on this filesystem')
+    if hard_link:
+        os.link(tmp_path / disk, tmp_path / other)
+    else:
+        (tmp_path / other).write_bytes(b'other')
+    lstat = Path.lstat
+
+    def joined(path):
+        """Find the registered spelling under the name on disk."""
+        return lstat(path.with_name(disk) if path.name == held else path)
+
+    monkeypatch.setattr(Path, 'lstat', joined)
+    extra, unreadable = relocate._extra_files(tmp_path, {held}, set())
+    assert len(extra) == 1 and not unreadable
+    assert hard_link or extra == {other}
 
 
 @pytest.mark.parametrize('kind', ['directory', 'fifo'])

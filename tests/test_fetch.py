@@ -5,6 +5,7 @@ import json
 import logging
 import multiprocessing as mp
 import os
+import shutil
 import socket
 import ssl
 import stat
@@ -1990,6 +1991,31 @@ def test_cache_refuses_stamp_aliases_and_duplicate_names(tmp_path, monkeypatch, 
     with pytest.raises(OfflineDataError):
         target.fetch_all(offline=True)
     assert not target.target_dir.exists()
+
+
+@pytest.mark.parametrize('members', [['first', 'last'], ['first']])
+def test_cache_copy_refuses_names_that_the_destination_folds(tmp_path, monkeypatch, members):
+    """Two names that are distinct in the cache can be one file at the destination."""
+    cache = tmp_path / 'cache'
+    source = _local_archive(cache, members)
+    for name in members:
+        (source.target_dir / name).write_bytes(name.encode())
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+    target = _archive_fetcher(
+        'https://example.invalid/', source.registry, tmp_path / 'destination', 'tar'
+    )
+    folded = 'last' if 'last' in members else '.fwl-io.json'
+    copyfile = shutil.copyfile
+
+    def fold(src, dst):
+        """Model a destination that stores the first member under another name."""
+        return copyfile(src, dst.with_name(folded) if dst.name == 'first' else dst)
+
+    monkeypatch.setattr(shutil, 'copyfile', fold)
+    with pytest.raises(OfflineDataError):
+        target.fetch_all(offline=True)
+    assert not target.target_dir.exists()
+    assert (source.target_dir / 'first').read_bytes() == b'first'
 
 
 @pytest.mark.parametrize('deny_chmod', [True, False])
