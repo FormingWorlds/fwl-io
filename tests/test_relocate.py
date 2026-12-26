@@ -228,12 +228,19 @@ def test_nonidentical_legacy_tree_beside_complete_target(tmp_path, monkeypatch, 
 
     report = relocate_all(data_root=root)
     assert report.redundant == ()
-    assert path.relative_to(root / LEGACY).as_posix() in report.entries[0].detail
+    label = {
+        'missing': 'missing',
+        'extra': 'extra',
+        'file_link': 'symlink',
+        'directory_link': 'extra',
+    }[case]
+    name = path.relative_to(root / LEGACY).as_posix()
+    assert report.entries[0].detail.endswith(f'{label}: {name}; left alone')
     if case == 'file_link':
         assert report.entries[0].state == UNRESOLVABLE
         assert 'symlink' in report.entries[0].detail
     else:
-        assert report.ok
+        assert report.ok and report.entries[0].state == ABSENT
     assert not report.moved
     assert (root / TARGET / 'notes.txt').read_bytes() == CONTENTS['notes.txt']
     if case == 'extra':
@@ -242,6 +249,52 @@ def test_nonidentical_legacy_tree_beside_complete_target(tmp_path, monkeypatch, 
         assert not path.exists()
     else:
         assert path.is_symlink()
+
+
+@pytest.mark.parametrize('name', ['./notes.txt', 'NOTES.TXT'])
+def test_redundant_copy_uses_filesystem_spelling(tmp_path, monkeypatch, name):
+    """The same registry path can have a different spelling on disk."""
+    _install_manifest(monkeypatch, tmp_path, contents={name: CONTENTS['notes.txt']})
+    root = tmp_path / 'data'
+    _populate(root / TARGET, names=['notes.txt'])
+    _populate(root / LEGACY, names=['notes.txt'])
+    if not (root / LEGACY / name).is_file():
+        pytest.skip('the two spellings name distinct files on this filesystem')
+    report = plan_relocations(data_root=root)
+    assert report.redundant == report.entries and len(report.redundant) == 1
+    assert 'extra' not in report.entries[0].detail
+
+
+def test_relocate_reports_each_difference_once(tmp_path, monkeypatch):
+    """A changed file does not hide a missing file or an unrelated file."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    _populate(root / TARGET)
+    name = 'BHAC15_tracks.dat'
+    _populate(root / LEGACY, names=[name], corrupt=[name])
+    (root / LEGACY / 'README').write_bytes(b'keep')
+    report = relocate_all(data_root=root)
+    assert not report.ok and report.faults == report.entries
+    assert report.entries[0].state == MISMATCH
+    assert report.entries[0].detail.endswith(
+        f'files differ: {name}, missing: notes.txt, extra: README; left alone'
+    )
+    assert (root / LEGACY / 'README').read_bytes() == b'keep'
+
+
+def test_relocate_names_a_regular_file_that_blocks_a_directory(tmp_path, monkeypatch):
+    """A blocked path need not contain a symlink."""
+    _install_manifest(monkeypatch, tmp_path, contents={'grid/data': b'data'})
+    root = tmp_path / 'data'
+    (root / TARGET / 'grid').mkdir(parents=True)
+    (root / TARGET / 'grid/data').write_bytes(b'data')
+    (root / LEGACY).mkdir(parents=True)
+    (root / LEGACY / 'grid').write_bytes(b'keep')
+    report = plan_relocations(data_root=root)
+    assert report.entries[0].state == UNRESOLVABLE
+    assert 'grid/data' in report.entries[0].detail
+    assert 'not a directory' in report.entries[0].detail
+    assert (root / LEGACY / 'grid').read_bytes() == b'keep'
 
 
 def test_a_tree_already_at_its_current_location_is_left_alone(tmp_path, monkeypatch):
