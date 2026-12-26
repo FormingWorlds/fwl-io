@@ -14,7 +14,7 @@ and Dataverse records natively. Files are never written directly to their
 final location: every write lands in a staging directory on the same
 filesystem (``<data_root>/.fwl-io-staging``) and is moved into place with
 ``os.replace``, so a crashed download can never leave a corrupt file that
-later runs would trust. Stale staging entries are pruned opportunistically.
+later runs would trust. Fetch clears its own stale staging entries.
 
 Mirror failures (network, checksum) and local placement failures (read-only
 tree, full disk) are reported as distinct errors: a permission problem on
@@ -85,6 +85,7 @@ _LOCK_DIRNAME = '.fwl-io-locks'
 # blocking a whole batch indefinitely.
 _LOCK_TIMEOUT_S = 300.0
 _STAGING_DIRNAME = '.fwl-io-staging'
+_PRUNE_PREFIX = 'prune-'
 _STAGING_MAX_AGE_S = 24 * 3600
 _STAMP_FILENAME = '.fwl-io.json'
 # A tree stamped under another schema is fetched again: bump it when extraction changes.
@@ -381,6 +382,9 @@ class Fetcher:
         staging.mkdir(parents=True, exist_ok=True)
         cutoff = time.time() - _STAGING_MAX_AGE_S
         for entry in staging.iterdir():
+            # A failed restore can leave user files with the original directory timestamp.
+            if entry.name.startswith(_PRUNE_PREFIX):
+                continue
             try:
                 if entry.stat().st_mtime < cutoff:
                     shutil.rmtree(entry, ignore_errors=True) if entry.is_dir() else entry.unlink()
@@ -595,15 +599,12 @@ class Fetcher:
     # itself is public, in :func:`read_stamp`, since prune.py needs it too.
     _read_stamp = staticmethod(read_stamp)
 
-    def _stamp_members(self, directory: Path) -> list[str] | None:
+    def _stamp_members(self, directory: Path, *, require_all: bool = False) -> list[str] | None:
         """Members recorded by the stamp in ``directory``, or ``None``.
 
-        The single reader for both the dataset's own tree and a copy of it in
-        the shared cache. They are held to one standard on purpose: a cache
-        stamp is no more trustworthy than a local one, and two readers with
-        their own qualifying rules drift apart. The stamp must describe this
-        deposit and registry (:meth:`_stamp_describes`, as for
-        :meth:`_stamp_is_current`) and this archive kind.
+        The stamp must match the deposit, registry and archive kind. Local
+        inspection lists only safe names. A cache copy requires all members
+        because the list becomes the inventory of the new tree.
         """
         record = self._read_stamp(directory)
         if not self._stamp_describes(record) or record.get('extract') != self.extract:
@@ -621,6 +622,8 @@ class Fetcher:
                 log.warning('stamp for %s names a member outside it: %r', self.subdir, member)
                 continue
             safe.append(member)
+        if require_all and len(safe) != len(members):
+            return None
         return safe or None
 
     def _archive_tree_intact(self) -> bool:
@@ -719,19 +722,26 @@ class Fetcher:
         A cache populated by fwl-io holds the extracted tree rather than the
         archive, since the archive is dropped after extraction. The cached
         stamp has to describe this deposit and the same archive kind, and
-        every member it names has to be present, which is the same standard
-        the local tree is held to, read by the same method.
+        every member must name a file inside the cached directory.
         """
         cache_root = resolve_cache_root()
         if cache_root is None:
             return False
         cached_dir = cache_root / self.rel_dir
-        members = self._stamp_members(cached_dir)
+        try:
+            members = self._stamp_members(cached_dir, require_all=True)
+        except (OSError, RuntimeError, ValueError):
+            return False
         if members is None:
             return False
         for member in members:
             path = Path(member)
-            if path.is_absolute() or '..' in path.parts or path == Path(_STAMP_FILENAME):
+            if (
+                member.endswith('/')
+                or path.is_absolute()
+                or '..' in path.parts
+                or path == Path(_STAMP_FILENAME)
+            ):
                 return False
             if not (cached_dir / path).is_file():
                 return False

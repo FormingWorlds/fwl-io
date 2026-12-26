@@ -245,7 +245,7 @@ def test_prune_names_a_new_file_after_the_plan(tmp_path, monkeypatch):
 
 
 def test_prune_rechecks_files_after_the_lock_scan(tmp_path, monkeypatch):
-    """The check immediately before the move covers changes during the lock scan."""
+    """The check in staging catches changes during the lock scan."""
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
     folder = _make_tree(root)['superseded']
@@ -3320,7 +3320,7 @@ def test_prune_recognises_equivalent_stamp_paths(tmp_path, monkeypatch, name):
 
 
 def test_prune_reports_lock_once_and_keeps_plan_on_refusal(tmp_path, monkeypatch):
-    """Only apply can refuse an existing plan, and it preserves the shown entries."""
+    """Both deletion routes report a held lock once and retain the refusal reason."""
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
     _make_tree(root)
@@ -3332,4 +3332,4 @@ def test_prune_reports_lock_once_and_keeps_plan_on_refusal(tmp_path, monkeypatch
         direct = prune_versions(data_root=root, delete=True)
         assert not direct.ok and direct.summary().count('a fetch lock is held') == 1
         assert direct.apply_refusal == direct.lock_problem
-        assert 'at apply time' not in direct.summary()
+        assert 'refused at apply time' in direct.summary()
