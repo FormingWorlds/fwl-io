@@ -85,40 +85,63 @@ Keys, fills and checks the data tree an `actions/cache` entry holds in a CI work
 fwl-io relocate [--data-root PATH] [--dry-run]
 ```
 
-Move verified files from a legacy folder into the version folder for an installed dataset. First check whether other programs still read the old paths. Stop all writers, including fetch jobs. Relocation does not check the fetch lock. A new file created between the destination check and the move can be overwritten.
+Use `fwl-io relocate` to reuse files in an old data folder after a change of layout. The command checks each dataset against its registry, the list of expected files and checksums. It moves matching files to the version folder without a download.
 
-Use `--dry-run` to see the plan. It can create the data root but moves no files. It does not check write access or free space.
+**Check whether other programs still read the old paths. Stop all writers on the tree before a move.** Relocation does not check the fetch lock. A file created between the destination check and the move can be overwritten.
 
-### What moves
+Run `fwl-io relocate --dry-run` to see the plan. This can create the data root but moves no files. The plan does not test write access or free space.
 
-The command looks for installed keys in the table of legacy locations. A regular file with the expected checksum can move into an empty destination. An intact file at the destination stays there and the old copy stays in place. A file with a different checksum blocks the move for that dataset.
+### What moves and what stays
 
-Missing files do not prevent a partial move. Fetch the dataset afterwards to fill gaps and write the completion stamp. Relocation removes directories it empties and stops at the data root. It never deletes a redundant copy.
+The command checks installed datasets that have an entry in the table of old locations. For each dataset it checks the registered paths.
 
-### When the new folder is complete
+- A wrong checksum in the old folder blocks the move for that dataset.
+- An intact file in the version folder stays there. Its old copy also stays in place.
+- A different file in the version folder blocks a move that would overwrite it. If the old folder lacks that file, other files can still move.
+- Missing files do not prevent a partial move. Run `fwl-io fetch <model>` afterwards to fill gaps and write the stamp that records the dataset version.
 
-The report calls an old copy redundant only when every registry file matches and there are no extra files. It names differences and leaves both folders alone.
+The command removes folders it empties and stops at the data root. A move can leave other files in the old folder. Check the contents before you remove the folder yourself.
 
-- A different file at a registered path gives a mismatch and exit status 1.
-- A link at a registered path prevents verification and gives exit status 1.
-- Missing or extra files alone do not cause failure. A move can leave matching copies or files from another dataset in a shared folder. Check the names before you remove anything.
+### When the version folder is complete
 
-### When nothing can move
+Both folders stay in place. The command calls the old copy redundant only when every registered file matches and there are no extra files. A hidden file or a file from another dataset in a shared folder counts as extra for this dataset.
 
-If the target holds some verified files and no further file can move, the report can say `absent` even with files at the target. It names any differing target files. Check the dataset and fetch it again to replace damaged files. An old folder with no registry files and no verified target files counts as incomplete.
+| Comparison with the registry | Report |
+| --- | --- |
+| All files match, or the old folder is absent | `already-current` |
+| Only missing or extra files in the old folder | `already-current` with the differences listed |
+| A wrong checksum in the old folder | `mismatch` with the names under `files differ` |
+| A link, a blocked path or a special file or directory in place of a registered file | `unresolvable` |
+| The command cannot read part of the old folder | `unresolvable` |
 
-The following conditions prevent verification or a safe move.
+If the command cannot complete the comparison, it lists any checksum differences it found under `unresolvable`.
 
-- A registry cannot be read. This can fail even without an old folder.
-- An old folder exists but the registry is empty or describes a packed archive. A checksum for the archive cannot verify an extracted file.
-- A path leaves the data root, crosses a symlink or cannot be read. When the old folder is absent, the check of the target alone can follow directory links.
-- The system lacks the directory and link checks needed for a move. These include `O_DIRECTORY`, `O_NOFOLLOW`, directory-relative open, stat, mkdir and rename, and stat without following the last link. A move needs neither flock nor a symlink-safe recursive delete.
+### Other states
+
+- `ready` gives the number of files that can move. A successful move gives `moved`.
+- `absent` means there is no move to make and the command could not establish that the version folder is complete. A partial move can leave some files there. If the old folder is gone, the report can omit damaged files in the version folder. Run `fwl-io check <model>` to inspect the data.
+- `incomplete` means the old folder exists but contains none of the registered files and the version folder has no verified file.
+- `mismatch` also covers a move that would overwrite a different file. Inspect both copies before you fetch the dataset again.
+
+### Why a dataset can be unresolvable
+
+- The registry cannot be read, even if the old folder is absent. Check the installed manifest and the registry.
+- The old folder exists but the registry is empty. Run `fwl-io sync` with the path to the manifest.
+- The old folder holds an archive dataset. Its registry gives the checksum of the packed archive. Fetch the dataset again or move it by hand after you check the extracted files.
+- A path leaves the data root, crosses a symbolic link or cannot be read. Check the path and permissions. When the old folder is absent, the check of the version folder alone can follow directory links.
+- The system lacks the checks needed for a safe move. These require `O_DIRECTORY`, `O_NOFOLLOW`, directory-relative open, stat, mkdir and rename, and stat without following the last link. A move needs neither flock nor a symlink-safe recursive delete.
 
 ### Failures and exit status
 
-A failed move attempts to restore the files and continues to the next dataset. If the report says `split`, inspect both folders because the restore failed.
+A failed move attempts to restore the files and continues to the next dataset. The report says `failed` if no files remain displaced. If it says `split`, inspect both folders because the restore failed.
 
-Exit status 1 indicates a failed check or move, an unreadable layout table or an excluded manifest. `MANIFEST FAILED TO LOAD` means a provider could not load. `MANIFEST NOT USED` identifies a conflict. A clean run exits 0.
+Exit status 1 means at least one entry is `incomplete`, `mismatch`, `unresolvable`, `failed` or `split`, or the report includes one of these messages.
+
+- `LEGACY LAYOUT UNREADABLE` means the table of old locations could not be read.
+- `MANIFEST FAILED TO LOAD` means an installed package could not supply its manifest.
+- `MANIFEST NOT USED` means a conflict excluded a manifest.
+
+The command skips the datasets of an excluded manifest. A clean run exits 0.
 
 The Python functions are `fwl_io.plan_relocations` and `fwl_io.relocate_all`. In a plan, `Relocation.files` lists the proposed moves for a ready entry. A result retains that list for moved, failed and split entries.
 

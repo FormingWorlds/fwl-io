@@ -228,12 +228,16 @@ def test_nonidentical_legacy_tree_beside_complete_target(tmp_path, monkeypatch, 
 
     report = relocate_all(data_root=root)
     assert report.redundant == ()
-    assert path.relative_to(root / LEGACY).as_posix() in report.entries[0].detail
+    label = {'missing': 'missing', 'file_link': 'symlink'}.get(case, 'extra')
+    name = path.relative_to(root / LEGACY).as_posix()
+    assert report.entries[0].detail.endswith(f'{label}: {name}; left alone')
     if case == 'file_link':
         assert report.entries[0].state == UNRESOLVABLE
-        assert 'symlink' in report.entries[0].detail
     else:
-        assert report.ok
+        assert report.ok and report.entries[0].state == ALREADY_CURRENT
+        closing = report.summary().splitlines()[-1]
+        assert '1 dataset(s) with other legacy contents' in closing
+        assert '0 left in place' not in closing
     assert not report.moved
     assert (root / TARGET / 'notes.txt').read_bytes() == CONTENTS['notes.txt']
     if case == 'extra':
@@ -242,6 +246,156 @@ def test_nonidentical_legacy_tree_beside_complete_target(tmp_path, monkeypatch, 
         assert not path.exists()
     else:
         assert path.is_symlink()
+
+
+@pytest.mark.parametrize('name', ['./notes.txt', 'NOTES.TXT'])
+def test_redundant_copy_uses_filesystem_spelling(tmp_path, monkeypatch, name):
+    """The same registry path can have a different spelling on disk."""
+    _install_manifest(monkeypatch, tmp_path, contents={name: CONTENTS['notes.txt']})
+    root = tmp_path / 'data'
+    _populate(root / TARGET, names=['notes.txt'])
+    _populate(root / LEGACY, names=['notes.txt'])
+    if not (root / LEGACY / name).is_file():
+        pytest.skip('the two spellings name distinct files on this filesystem')
+    report = plan_relocations(data_root=root)
+    assert report.redundant == report.entries and len(report.redundant) == 1
+    assert 'extra' not in report.entries[0].detail
+
+
+def test_relocate_reports_each_difference_once(tmp_path, monkeypatch):
+    """A changed file does not hide a missing file or an unrelated file."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    _populate(root / TARGET)
+    name = 'BHAC15_tracks.dat'
+    _populate(root / LEGACY, names=[name], corrupt=[name])
+    (root / LEGACY / 'README').write_bytes(b'keep')
+    report = relocate_all(data_root=root)
+    assert not report.ok and report.faults == report.entries
+    assert report.entries[0].state == MISMATCH
+    assert report.entries[0].detail.endswith(
+        f'files differ: {name}, missing: notes.txt, extra: README; left alone'
+    )
+    assert (root / LEGACY / 'README').read_bytes() == b'keep'
+
+
+def test_relocate_names_a_regular_file_that_blocks_a_directory(tmp_path, monkeypatch):
+    """A blocked path need not contain a symlink."""
+    _install_manifest(monkeypatch, tmp_path, contents={'grid/data': b'data'})
+    root = tmp_path / 'data'
+    (root / TARGET / 'grid').mkdir(parents=True)
+    (root / TARGET / 'grid/data').write_bytes(b'data')
+    (root / LEGACY).mkdir(parents=True)
+    (root / LEGACY / 'grid').write_bytes(b'keep')
+    report = plan_relocations(data_root=root)
+    assert report.entries[0].state == UNRESOLVABLE
+    assert 'grid/data' in report.entries[0].detail
+    assert 'not a directory' in report.entries[0].detail
+    assert 'extra: grid' not in report.entries[0].detail
+    assert (root / LEGACY / 'grid').read_bytes() == b'keep'
+
+
+def test_relocate_matches_unicode_only_when_the_names_refer_to_one_file(tmp_path, monkeypatch):
+    """The filesystem decides whether two spellings name the same file."""
+    name = 'café.txt'
+    disk = 'cafe\u0301.txt'
+    _install_manifest(monkeypatch, tmp_path, contents={name: b'data'})
+    root = tmp_path / 'data'
+    for folder, filename in [(LEGACY, disk), (TARGET, name)]:
+        (root / folder).mkdir(parents=True)
+        (root / folder / filename).write_bytes(b'data')
+    report = plan_relocations(data_root=root)
+    if (root / LEGACY / name).exists():
+        assert report.redundant == report.entries and len(report.redundant) == 1
+        os.link(root / LEGACY / disk, root / LEGACY / '000other')
+        updated = plan_relocations(data_root=root)
+        assert not updated.redundant
+        assert updated.entries[0].detail.endswith('extra: 000other; left alone')
+    else:
+        assert not report.redundant
+        assert f'extra: {disk}' in report.entries[0].detail
+
+
+def test_relocate_counts_a_second_hard_link_as_extra(tmp_path, monkeypatch):
+    """A second directory entry remains an extra file even with the same inode."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    for folder in (LEGACY, TARGET):
+        _populate(root / folder)
+    os.link(root / LEGACY / 'notes.txt', root / LEGACY / 'other')
+    report = plan_relocations(data_root=root)
+    assert not report.redundant and 'extra: other' in report.entries[0].detail
+
+
+@pytest.mark.parametrize('kind', ['directory', 'fifo'])
+def test_relocate_reports_nonregular_entries_once(tmp_path, monkeypatch, kind):
+    """Classify a directory or pipe separately from a checksum mismatch."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    _populate(root / TARGET)
+    _populate(root / LEGACY, names=['BHAC15_tracks.dat'])
+    path = root / LEGACY / 'notes.txt'
+    if kind == 'directory':
+        path.mkdir()
+    else:
+        os.mkfifo(path)
+    report = plan_relocations(data_root=root)
+    assert report.entries[0].state == UNRESOLVABLE
+    assert report.entries[0].detail.endswith('not a regular file: notes.txt; left alone')
+    assert 'files differ' not in report.summary()
+
+
+def test_relocate_skips_a_linked_parent_of_the_old_folder(tmp_path, monkeypatch):
+    """Do not list the contents of an unrelated folder through a link."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    _populate(root / TARGET)
+    _populate(root / 'elsewhere/Baraffe')
+    (root / 'elsewhere/Baraffe/secret-sentinel.txt').touch()
+    (root / 'stellar_evolution_tracks').symlink_to(root / 'elsewhere', target_is_directory=True)
+    report = plan_relocations(data_root=root)
+    assert report.entries[0].state == UNRESOLVABLE
+    assert 'secret-sentinel.txt' not in report.summary()
+    assert 'parent' in report.entries[0].detail
+
+
+def test_legacy_comparison_never_walks_a_link(tmp_path):
+    """Refuse a linked folder even when the link appears after the initial check."""
+    from fwl_io.relocate import _compare_legacy
+
+    folder = tmp_path / 'old'
+    elsewhere = tmp_path / 'elsewhere'
+    _populate(elsewhere)
+    (elsewhere / 'secret-sentinel.txt').touch()
+    folder.symlink_to(elsewhere, target_is_directory=True)
+    state, detail = _compare_legacy(folder, _digests(), tmp_path)
+    assert state == UNRESOLVABLE
+    assert 'secret-sentinel.txt' not in detail
+
+
+def test_relocate_keeps_checksum_differences_when_a_subfolder_is_unreadable(tmp_path, monkeypatch):
+    """An incomplete walk must preserve the diagnosis for the registered files."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    _populate(root / TARGET)
+    _populate(root / LEGACY, corrupt=['notes.txt'])
+    from pathlib import Path
+
+    private = root / LEGACY / 'private'
+    private.mkdir()
+    iterdir = Path.iterdir
+
+    def deny_private(path):
+        """Refuse to list just the private directory."""
+        if path == private:
+            raise PermissionError('cannot list private')
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, 'iterdir', deny_private)
+    report = plan_relocations(data_root=root)
+    assert report.entries[0].state == UNRESOLVABLE
+    assert 'files differ: notes.txt' in report.entries[0].detail
+    assert 'unreadable: private' in report.entries[0].detail and not report.redundant
 
 
 def test_a_tree_already_at_its_current_location_is_left_alone(tmp_path, monkeypatch):

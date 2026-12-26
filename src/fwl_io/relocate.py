@@ -5,11 +5,14 @@ which datasets can move. A registry error can prevent a check even if
 the old folder is absent. Archive registries describe the packed file,
 so relocation cannot verify and move an extracted archive.
 
-A matching plain file can move if its destination is free. A differing
-file blocks the move. With a complete target, the report also identifies
-differences in the old copy. The move writes no completion stamp.
-Fetch the dataset to check the plain files again, supply missing files
-and write the stamp.
+A wrong checksum at a registered path in the old folder blocks the move
+for that dataset. A file in the version folder stays there. If that file
+differs from the registry, it blocks a move that would overwrite it.
+A complete version folder needs no move. The report distinguishes a
+redundant copy from an old folder with missing, extra or differing files.
+
+Relocation writes no completion stamp. Fetch the dataset to verify
+the plain files again, supply missing files and write the stamp.
 
 A run assumes that no other process renames or replaces directories under the
 data root while it moves files. Unlike a deletion, a move does not check the
@@ -23,6 +26,8 @@ import logging
 import os
 import stat
 import tomllib
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
@@ -31,6 +36,7 @@ from fwl_io.fetch import _hash_matches
 from fwl_io.fs_guard import (
     _inside,
     _is_directory,
+    _is_plain_dir,
     _is_regular_file,
     _open_dir_below,
     _open_or_make_dir_below,
@@ -51,6 +57,7 @@ _REPAIR = '; repair with "fwl-io check <model>", then "fwl-io fetch <model>"'
 READY = 'ready'
 ABSENT = 'absent'
 ALREADY_CURRENT = 'already-current'
+_REDUNDANT = 'redundant'
 INCOMPLETE = 'incomplete'
 MISMATCH = 'mismatch'
 UNRESOLVABLE = 'unresolvable'
@@ -75,6 +82,7 @@ class Relocation:
     files: tuple[str, ...] = ()
     detail: str = ''
     legacy_present: bool = False
+    legacy_redundant: bool = False
 
     @property
     def faulty(self) -> bool:
@@ -128,7 +136,7 @@ class RelocationReport:
     @property
     def redundant(self) -> tuple[Relocation, ...]:
         """Complete old copies with matching checksums and no extra files."""
-        return tuple(e for e in self.entries if e.state == ALREADY_CURRENT and e.legacy_present)
+        return tuple(e for e in self.entries if e.legacy_redundant)
 
     @property
     def faults(self) -> tuple[Relocation, ...]:
@@ -147,7 +155,12 @@ class RelocationReport:
         if not lines:
             return 'no dataset declares a legacy location'
         done, waiting, bad = len(self.moved), len(self.ready), len(self.faults)
-        closing = f'{done} moved, {waiting} ready to move, {bad} left in place'
+        closing = f'{done} moved, {waiting} ready to move, {bad} fault(s)'
+        retained = sum(
+            e.legacy_present and not e.legacy_redundant for e in self._in_state(ALREADY_CURRENT)
+        )
+        if retained:
+            closing += f'; {retained} dataset(s) with other legacy contents'
         if self.redundant:
             # Named because it is the disk a user can reclaim by hand, and
             # because on a tree where everything has already been refetched it
@@ -264,37 +277,72 @@ def _agree(names: list[str] | set[str], one: str, many: str) -> str:
     return one if len(names) == 1 else many
 
 
+def _extra_files(directory: Path, held: set[str], skipped: set[str]) -> tuple[set[str], set[str]]:
+    """Find unregistered files and unreadable paths without following directory links."""
+
+    def _identity(name: str, entry: os.stat_result) -> tuple[str, int, int]:
+        """Distinguish another spelling of a name from a second hard link."""
+        return unicodedata.normalize('NFC', name).casefold(), entry.st_dev, entry.st_ino
+
+    unmatched = {PurePosixPath(name).as_posix() for name in held}
+    blocked = {p.as_posix() for name in skipped for p in PurePosixPath(name).parents}
+    unreadable = set()
+    other = {}
+    pending = [directory]
+    while pending:
+        folder = pending.pop()
+        try:
+            for path in folder.iterdir():
+                name = path.relative_to(directory).as_posix()
+                entry = path.lstat()
+                if stat.S_ISDIR(entry.st_mode):
+                    pending.append(path)
+                elif name in unmatched:
+                    unmatched.remove(name)
+                elif name not in blocked:
+                    other[name] = _identity(name, entry)
+        except OSError:
+            unreadable.add(folder.relative_to(directory).as_posix())
+
+    # A filesystem can return another spelling of the same name. Pair entries
+    # only once so an additional hard link still counts as an extra file.
+    aliases = Counter(_identity(name, (directory / name).lstat()) for name in unmatched)
+    extra = set()
+    for name, identity in sorted(other.items()):
+        if aliases[identity]:
+            aliases[identity] -= 1
+        else:
+            extra.add(name)
+    return extra, unreadable
+
+
 def _compare_legacy(directory: Path, registry: dict[str, str], root: Path) -> tuple[str, str]:
     """Return the state and differences for an old folder beside a complete target."""
-    intact, other, linked = _held(directory, registry, root)
-    missing = registry.keys() - intact - other - linked
-    links = {name for name in other if (directory / name).is_symlink()}
-    extra = set()
-    pending = [directory] if _way(root, directory) == _PLAIN else []
-    while pending:
-        for path in pending.pop().iterdir():
-            if stat.S_ISDIR(path.lstat().st_mode):
-                pending.append(path)
-                continue
-            name = path.relative_to(directory).as_posix()
-            if name not in registry:
-                extra.add(name)
+    if _way(root, directory) != _PLAIN or not _is_plain_dir(directory):
+        return UNRESOLVABLE, 'old folder or parent is not a plain directory'
+    intact, other, skipped = _held(directory, registry, root)
+    missing = registry.keys() - intact - other - skipped
+    linked = {name for name in other if (directory / name).is_symlink()}
+    irregular = {name for name in other - linked if not _is_regular_file(directory / name)}
+    extra, unreadable = _extra_files(directory, intact | other, skipped)
 
     groups = (
-        ('behind a symlinked directory', linked),
-        ('symlink', links),
-        ('files differ', other - links),
+        ('parent is a symlink or not a directory', skipped),
+        ('symlink', linked),
+        ('not a regular file', irregular),
+        ('files differ', other - linked - irregular),
         ('missing', missing),
         ('extra', extra),
+        ('unreadable', unreadable),
     )
     detail = ', '.join(f'{label}: {_list(names)}' for label, names in groups if names)
-    if linked or links:
+    if skipped or linked or irregular or unreadable:
         return UNRESOLVABLE, detail
     if other:
         return MISMATCH, detail
     if missing or extra:
-        return ABSENT, f'nothing to move, {detail}'
-    return ALREADY_CURRENT, 'redundant copy'
+        return ALREADY_CURRENT, detail
+    return _REDUNDANT, 'redundant copy'
 
 
 def _classify(
@@ -598,7 +646,8 @@ def plan_relocations(data_root: str | Path | None = None) -> RelocationReport:
             entries.append(
                 Relocation(
                     ds.key,
-                    state,
+                    ALREADY_CURRENT if state == _REDUNDANT else state,
+                    legacy_redundant=state == _REDUNDANT,
                     legacy_dir=legacy_dir,
                     target_dir=target_dir,
                     files=files,
