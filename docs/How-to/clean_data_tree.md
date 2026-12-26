@@ -5,8 +5,8 @@ Each new dataset version gets its own folder, and the old one stays on disk. Thi
 1. Check all environments that share the data root. A version that this environment no longer uses can still be essential to another one.
 2. Stop all fetches and other changes to the tree on every host.
 3. Run `fwl-io prune` and read the [plan](../Reference/cli.md#how-to-read-the-plan).
-4. Move any unknown files that you need to keep out of the version folders.
-5. Run `fwl-io prune --delete` and confirm the list.
+4. Look at the unknown files in the plan. The record of the fetch does not list them, so they can be your own. Move the ones you need out of the version folders. If one stays in a folder that you want to delete, prune deletes nothing unless you also pass `--include-unknown-files`, which deletes it too.
+5. Run `fwl-io prune --delete` and confirm the list. This removes the superseded versions, that is, the old versions of datasets that are still in use. Add `--include-orphans` to also remove the versions of datasets that no installed manifest declares.
 
 ## Fetch locks on shared trees
 

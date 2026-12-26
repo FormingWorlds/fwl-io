@@ -7,7 +7,7 @@ Compute nodes usually have no internet access, and many jobs share one data tree
 ## Prepare a Slurm job
 
 1. On a node with internet access, set `FWL_DATA` to the folder you want to populate. Install the packages that supply the model manifests.
-2. Run `fwl-io list`. Fetch each model with `fwl-io fetch <model>`. This selects only datasets that name it in `required_by`. For Zalmoxis this is about 2.2 GB (measured on 2026-10-07).
+2. Run `fwl-io list`. Fetch each model with `fwl-io fetch <model>`. This selects only datasets that name it in `required_by`. For Zalmoxis this is about 2.6 GB (measured on 2026-12-26).
 3. Fetch optional data by key. For example, use `fwl-io fetch --key star.spectra.solar` for the solar spectra.
 4. Run `fwl-io check <model>` for model data. Use `fwl-io cache check --key star.spectra.solar` for the optional example.
 
