@@ -1910,8 +1910,10 @@ def test_local_archive_tree_with_one_unsafe_member_name_stays_usable(http_server
     assert len(again.fetch_all(offline=True)) == 2
 
 
-@pytest.mark.parametrize('bad', ['outside', 'link', 'nonstring', 'loop', 'nul', 'trailing'])
-def test_cache_refuses_partial_member_lists(http_server, tmp_path, monkeypatch, bad):
+@pytest.mark.parametrize(
+    'bad', ['outside', 'link', 'stamp', 'unreadable', 'nonstring', 'loop', 'nul', 'trailing']
+)
+def test_cache_refuses_partial_member_lists(http_server, tmp_path, monkeypatch, request, bad):
     """A valid member cannot make an invalid second member safe to omit."""
     base_url, root = http_server
     registry = _serve_archive(root, 'tracks.tar', ARCHIVE_MEMBERS, 'tar')
@@ -1922,9 +1924,14 @@ def test_cache_refuses_partial_member_lists(http_server, tmp_path, monkeypatch, 
     record = json.loads(stamp.read_text())
     member = directory / 'nested/m1p0.txt'
     assert record['members'] == ['m0p1.txt', 'nested/m1p0.txt']
-    if bad in ('link', 'loop'):
+    if bad in ('link', 'loop', 'stamp'):
         outside = member.rename(tmp_path / 'outside')
-        member.symlink_to(outside if bad == 'link' else member)
+        member.symlink_to({'link': outside, 'loop': member, 'stamp': stamp}[bad])
+    elif bad == 'unreadable':
+        if os.geteuid() == 0:
+            pytest.skip('root can read every folder')
+        request.addfinalizer(lambda: member.parent.chmod(0o755))
+        member.parent.chmod(0)
     else:
         invalid = {
             'outside': '../x',
@@ -2005,8 +2012,17 @@ def test_cache_member_uses_destination_permissions(tmp_path, monkeypatch, deny_c
     assert stat.S_IMODE(member.stat().st_mode) == 0o444
 
 
-@pytest.mark.parametrize('fixed_mode', [False, True])
-def test_download_with_unsupported_permissions(tmp_path, monkeypatch, fixed_mode):
+@pytest.mark.parametrize(
+    'fixed_mode, error',
+    [
+        (False, errno.EOPNOTSUPP),
+        (False, errno.ENOTSUP),
+        (False, errno.ENOSYS),
+        (False, errno.EACCES),
+        (True, errno.EPERM),
+    ],
+)
+def test_download_with_unsupported_permissions(tmp_path, monkeypatch, fixed_mode, error):
     """A fallback copy is needed only if a new file has different permissions."""
     path = tmp_path / 'download'
     path.write_bytes(b'data')
@@ -2026,7 +2042,6 @@ def test_download_with_unsupported_permissions(tmp_path, monkeypatch, fixed_mode
             return result
 
         monkeypatch.setattr(os, 'fstat', mounted)
-    error = errno.EPERM if fixed_mode else errno.EOPNOTSUPP
     monkeypatch.setattr(os, 'chmod', Mock(side_effect=OSError(error, 'unsupported')))
     target = fetcher.fetch('data')
     assert os.chmod.called
