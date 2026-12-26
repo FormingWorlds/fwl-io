@@ -53,6 +53,7 @@ directory, with the tree moved into place atomically. The archive is not kept.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -394,6 +395,15 @@ class Fetcher:
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(staged, target)
 
+    @contextmanager
+    def _staged_file(self):
+        """Keep partial writes outside the dataset and preserve the placement result."""
+        work = Path(tempfile.mkdtemp(dir=self._staging_dir()))
+        try:
+            yield work / 'data'
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
     def _fetch_from_cache(self, fname: str, known_hash: str, target: Path) -> Path | None:
         cache_root = resolve_cache_root()
         if cache_root is None:
@@ -401,10 +411,7 @@ class Fetcher:
         cache_file = cache_root / self.rel_dir / fname
         if not cache_file.is_file() or not _hash_matches(cache_file, known_hash):
             return None
-        with tempfile.TemporaryDirectory(
-            dir=self._staging_dir(), ignore_cleanup_errors=True
-        ) as staging:
-            tmp_path = Path(staging) / 'data'
+        with self._staged_file() as tmp_path:
             shutil.copyfile(cache_file, tmp_path)
             self._place(tmp_path, target)
         log.info('fetched %s from shared cache %s', fname, cache_root)
@@ -488,17 +495,19 @@ class Fetcher:
         tmp_dir = Path(tempfile.mkdtemp(dir=staging))
         try:
             got, used_mirror = self._retrieve_from_mirrors(fname, known_hash, tmp_dir)
-            # Sample ordinary permissions beside the private download. Local
-            # placement errors propagate separately from mirror failures.
-            probe = tmp_dir / uuid.uuid4().hex
-            with probe.open('xb') as fh:
+            # Let the filesystem apply the umask without changing it for other threads.
+            fallback = tmp_dir / uuid.uuid4().hex
+            with fallback.open('xb') as fh:
+                mode = os.fstat(fh.fileno()).st_mode & 0o666
                 try:
-                    os.chmod(got, os.fstat(fh.fileno()).st_mode & 0o666)
-                except OSError:
-                    # Some mounts allow creation but reject permission changes.
+                    os.chmod(got, mode)
+                except OSError as exc:
+                    if exc.errno not in (errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.ENOSYS):
+                        raise
+                    log.warning('cannot set permissions for %s (%s), copying instead', fname, exc)
                     with open(got, 'rb') as source:
                         shutil.copyfileobj(source, fh)
-                    got = str(probe)
+                    got = str(fallback)
             self._place(got, target)
             self._sources[fname] = used_mirror
             return target
@@ -814,15 +823,9 @@ class Fetcher:
             record['members'] = sorted(self._archive_members)
         payload = json.dumps(record, indent=2, sort_keys=True) + '\n'
         try:
-            self.target_dir.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.target_dir / f'.fwl-io-stamp-{uuid.uuid4().hex}.tmp'
-            fh = tmp_path.open('x', encoding='utf-8')
-            try:
-                with fh:
-                    fh.write(payload)
-                os.replace(tmp_path, stamp)
-            finally:
-                tmp_path.unlink(missing_ok=True)
+            with self._staged_file() as tmp_path:
+                tmp_path.write_text(payload, encoding='utf-8')
+                self._place(tmp_path, stamp)
         except OSError as exc:
             log.warning('could not write provenance stamp %s: %s', stamp, exc)
 
