@@ -283,6 +283,34 @@ def _agree(names: list[str] | set[str], one: str, many: str) -> str:
     return one if len(names) == 1 else many
 
 
+def _legacy_differences(directory: Path, registry: dict[str, str], root: Path) -> tuple[str, str]:
+    """Compare the old files with the registry of a complete target."""
+    intact, other, linked = _held(directory, registry, root)
+    if linked:
+        return UNRESOLVABLE, f'{_list(linked)} behind a symlinked directory'
+    missing = registry.keys() - intact - other
+    extra = set()
+    pending = [directory]
+    while pending:
+        for path in pending.pop().iterdir():
+            if stat.S_ISDIR(path.lstat().st_mode):
+                pending.append(path)
+            else:
+                name = path.relative_to(directory).as_posix()
+                if name not in registry:
+                    extra.add(name)
+    differences = []
+    if other:
+        differences.append(f'files differ: {_list(other)}')
+    if missing:
+        differences.append(f'missing: {_list(missing)}')
+    if extra:
+        differences.append(f'extra: {_list(extra)}')
+    if differences:
+        return MISMATCH, ', '.join(differences)
+    return ALREADY_CURRENT, 'redundant copy'
+
+
 def _classify(
     legacy_dir: Path,
     target_dir: Path,
@@ -318,20 +346,8 @@ def _classify(
     if intact and len(intact) == len(registry):
         detail = f'already at {target_dir}'
         if legacy_present:
-            linked = [n for n in registry if _way(root, legacy_dir / n) == _LINKED]
-            if linked:
-                # A symlinked directory on the legacy side can lead back to the
-                # target, so deleting the "redundant" copy would delete the target.
-                return (
-                    UNRESOLVABLE,
-                    f'{_list(linked)} in {legacy_dir} {_agree(linked, "is", "are")} behind a '
-                    'symlinked directory, which may lead back to the target; left alone',
-                    (),
-                )
-            # Both copies are intact, so the legacy one is redundant rather
-            # than needed. Naming it is as far as this goes: deleting data the
-            # user has not asked to lose is not this command's business.
-            detail += f'; the copy at {legacy_dir} is now redundant and was left alone'
+            state, comparison = _legacy_differences(legacy_dir, registry, root)
+            return state, f'{detail}; {legacy_dir}: {comparison}; left alone', ()
         return ALREADY_CURRENT, detail, ()
     if not legacy_present:
         return ABSENT, '', ()
