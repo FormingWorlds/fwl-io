@@ -400,14 +400,10 @@ class Fetcher:
         cache_file = cache_root / self.rel_dir / fname
         if not cache_file.is_file() or not _hash_matches(cache_file, known_hash):
             return None
-        staging = self._staging_dir()
-        with tempfile.NamedTemporaryFile(dir=staging, delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-        try:
+        with tempfile.TemporaryDirectory(dir=self._staging_dir()) as staging:
+            tmp_path = Path(staging) / 'data'
             shutil.copyfile(cache_file, tmp_path)
             self._place(tmp_path, target)
-        finally:
-            tmp_path.unlink(missing_ok=True)
         log.info('fetched %s from shared cache %s', fname, cache_root)
         self._sources[fname] = f'cache:{cache_root}'
         return target
@@ -491,6 +487,11 @@ class Fetcher:
             got, used_mirror = self._retrieve_from_mirrors(fname, known_hash, tmp_dir)
             # Placement is outside the retrieval: a local failure (read-only
             # tree, full disk) raises its own OSError, never a DownloadError.
+            # Pooch creates a private file. Sample ordinary file permissions
+            # beside it without changing the process mask or copying the data.
+            probe = tmp_dir / ('.mode' if Path(got).name != '.mode' else '.mode2')
+            probe.touch(mode=0o666, exist_ok=False)
+            os.chmod(got, probe.stat().st_mode & 0o666)
             self._place(got, target)
             self._sources[fname] = used_mirror
             return target
@@ -805,21 +806,15 @@ class Fetcher:
             # tree is still complete without re-hashing every file.
             record['members'] = sorted(self._archive_members)
         payload = json.dumps(record, indent=2, sort_keys=True) + '\n'
-        tmp_path: Path | None = None
         try:
             self.target_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                'w', dir=self.target_dir, prefix='.fwl-io-stamp-', suffix='.tmp', delete=False
-            ) as fh:
-                fh.write(payload)
-                tmp_path = Path(fh.name)
-            os.replace(tmp_path, stamp)
-            tmp_path = None
+            with tempfile.TemporaryDirectory(dir=self.target_dir, prefix='.fwl-io-stamp-') as tmp:
+                tmp_path = Path(tmp) / _STAMP_FILENAME
+                with tmp_path.open('x', encoding='utf-8') as fh:
+                    fh.write(payload)
+                os.replace(tmp_path, stamp)
         except OSError as exc:
             log.warning('could not write provenance stamp %s: %s', stamp, exc)
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
 
     def provenance(self) -> list[dict[str, str]]:
         """Return (file, source, checksum) records for run-provenance manifests.
