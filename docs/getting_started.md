@@ -43,10 +43,6 @@ For a single fetch, pass `data_root` to `fetcher_for_key` or use `--data-root` w
 
 ## Offline machines
 
-Set `FWL_IO_OFFLINE=1` to use local data. An explicit `offline` argument to a fetch takes precedence. If you set `FWL_DATA_CACHE`, the fetcher can copy data from that folder even offline. Without a local or cached copy, the following errors apply.
-
-- A file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download.
-- A model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`.
-- A command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects.
+Set `FWL_IO_OFFLINE=1` to use local data. If you set `FWL_DATA_CACHE`, the fetcher can copy data from that folder even offline. A file in neither place raises an error instead of a download. [Environment variables](Reference/environment.md#offline-mode) lists the error of each command and the Python override.
 
 See [Run on clusters](How-to/clusters.md).

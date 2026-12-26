@@ -86,15 +86,15 @@ Add a table for the dataset, with the key of the dataset request (the line `mani
 ```toml
 manifest_schema = 1
 
-[interior.melting_curves.wolf_bower_2018]
+[interior.melting_curves.example]
 name = "Example melting curves"
 zenodo = "10.5281/zenodo.15728072"
 required_by = []
 ```
 
-This key already exists in the shared manifest. Choose a new key and list its consumers in `required_by`. Replace the example DOI with the published version DOI. The optional root field `manifest_schema` identifies the format of the whole file. An unsupported version prevents loading. Check the [schema table](../Explanations/manifests.md#schema-versions) before you change that field.
+Replace the example key and DOI with your own, and list the models that use the data in `required_by`. Run `fwl-io list` first: a key that another manifest declares excludes both manifests. The optional root field `manifest_schema` identifies the format of the whole file. An unsupported version prevents loading. Check the [schema table](../Explanations/manifests.md#schema-versions) before you change that field.
 
-The key determines the folder, here `interior/melting_curves/wolf_bower_2018/r<record-id>`. Follow the [shared layout](../Explanations/manifests.md#the-fwl_data-layout). Its variable names use lowercase ASCII letters, digits and `_`. The parser also accepts uppercase ASCII letters and hyphens, except a leading hyphen. The layout test checks shared paths and relocation entries separately from the parser.
+The key determines the folder, here `interior/melting_curves/example/r<record-id>`. Follow the [shared layout](../Explanations/manifests.md#the-fwl_data-layout). Its variable names use lowercase ASCII letters, digits and `_`. The parser also accepts uppercase ASCII letters and hyphens, except a leading hyphen. The layout test checks shared paths and relocation entries separately from the parser.
 
 `name` labels the dataset in the listing. `required_by` names the models that fetch it by model name.
 
@@ -108,7 +108,7 @@ The key determines the folder, here `interior/melting_curves/wolf_bower_2018/r<r
 fwl-io sync path/to/manifest.toml
 ```
 
-This queries the Zenodo record and writes a registry file next to the manifest (`interior.melting_curves.wolf_bower_2018.registry.txt`, the dotted key) containing every file name and checksum. The command needs network access and no token; run it in the root of your clone. Commit the manifest change and the registry file together; the checksums are then reviewed like any other change.
+This queries the Zenodo record and writes a registry file next to the manifest (`interior.melting_curves.example.registry.txt`, the dotted key) containing every file name and checksum. The command needs network access and no token; run it in the root of your clone. Commit the manifest change and the registry file together; the checksums are then reviewed like any other change.
 
 ## 4. Mirror to Dataverse (optional but encouraged)
 
@@ -118,7 +118,7 @@ The dataset request of step 1 is also the request for a mirror of the record on 
 dataverse = "10.34894/ABCDEF"
 ```
 
-The workflow checks each download against the Zenodo checksum and compares the uploaded copy with the original. Add the published mirror DOI to the table. Run `fwl-io check-mirrors` and look for `PASS` beside your key. See the [options and exit codes](../Reference/cli.md#fwl-io-check-mirrors).
+The workflow checks each download against the Zenodo checksum and compares the uploaded copy with the original. Run `fwl-io check-mirrors` and look for `PASS` beside your key. See the [options and exit codes](../Reference/cli.md#fwl-io-check-mirrors).
 
 You can submit a separate pull request for the mirror once it is available.
 
@@ -127,8 +127,8 @@ You can submit a separate pull request for the mirror once it is available.
 Install the package that supplies your manifest. Set the [data root](../Reference/environment.md). Replace the example key with yours and check the files locally.
 
 ```bash
-fwl-io fetch --key interior.melting_curves.wolf_bower_2018
-fwl-io cache check --key interior.melting_curves.wolf_bower_2018
+fwl-io fetch --key interior.melting_curves.example
+fwl-io cache check --key interior.melting_curves.example
 ```
 
 - For shared data, commit the manifest and registry in fwl-io. Add any new path pattern to the [layout](../Explanations/manifests.md#the-fwl_data-layout). Run `pytest -m "not slow"` there. Open a pull request for a code owner to review.

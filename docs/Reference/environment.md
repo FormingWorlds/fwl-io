@@ -9,7 +9,7 @@
 
 ## Offline mode
 
-Set `FWL_IO_OFFLINE` to `1`, `true`, `yes` or `on` to prevent network access. The comparison ignores case. An explicit `offline=True` or `offline=False` on a Python fetch overrides the environment for that call.
+Set `FWL_IO_OFFLINE` to `1`, `true`, `yes` or `on` to prevent network access. The comparison ignores case. To override the variable for one call, pass `offline=True` or `offline=False` to `Fetcher.fetch` or `Fetcher.fetch_all`. `fetch_for` and the commands follow the variable.
 
 - A file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download.
 - A model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`.

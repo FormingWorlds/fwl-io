@@ -28,6 +28,8 @@ The pull request suite excludes `slow`. It uses a local HTTP server for download
 
 Use `unit` for isolated logic, `smoke` for a basic operation and `integration` for components that work together. Reserve `slow` for live checks. For a change in behaviour, add a test that fails without the change.
 
+Start each new test file with one tier marker and a timeout. The test rules are in [tests/AGENTS.md](https://github.com/FormingWorlds/fwl-io/blob/main/tests/AGENTS.md). A pull request that changes the shared manifest also runs a live check that each record is in a Zenodo community.
+
 ## Releasing
 
 Tag the release on `main` with its calendar version (`YY.MM.DD`). setuptools-scm reads the tag to set the package version. Publishing a GitHub release starts the PyPI workflow. A maintainer can also start the workflow manually.

@@ -1,6 +1,16 @@
 # CLI reference
 
-Run `fwl-io --help` to list the commands. A manifest declares datasets and the models that use them. A registry lists the expected files and checksums for one dataset.
+A manifest declares datasets and the models that use them. A registry lists the expected files and checksums for one dataset. Run `fwl-io --help` to list the commands.
+
+| Task | Commands |
+| --- | --- |
+| Find and fetch data | `list`, `fetch`, `path` |
+| Check local data | `check`, `cache check` |
+| Tidy a data folder | `relocate`, `prune` |
+| Declare a dataset | `sync` |
+| Look for newer Zenodo versions | `latest`, `mirror-status` |
+| Create and check mirrors | `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors` |
+| Cache data in GitHub Actions | `cache` |
 
 Success returns 0. Most operation failures return 1. Invalid arguments can return 2. See each command for additional codes. Error messages normally go to standard error. Check commands print reports on standard output.
 
@@ -41,7 +51,7 @@ A download progress bar shows by default when stderr is a terminal; `--progress`
 fwl-io path <dotted.key> [--data-root PATH]
 ```
 
-Prints the version directory of a dataset, for example `$FWL_DATA/atmos_clim/spectral_files/dayspring/48/r15721749`, when a completed fetch left it in place: a current stamp and every registry file present (every recorded member for an archive dataset). This checks presence. Use `fwl-io cache check --key <dotted.key>` to verify plain files. Otherwise it names the directory and the fetch command on stderr and exits 1. A key that no installed manifest declares, or a data root that does not exist, exits 1 too. Nothing is downloaded or written.
+Prints the version folder of a dataset, for example `$FWL_DATA/atmos_clim/spectral_files/dayspring/48/r15721749`, when a completed fetch left it in place: a current stamp and every registry file present (every recorded member for an archive dataset). This checks presence. Use `fwl-io cache check --key <dotted.key>` to verify plain files. Otherwise it names the directory and the fetch command on stderr and exits 1. A key that no installed manifest declares, or a data root that does not exist, exits 1 too. Nothing is downloaded or written.
 
 ## fwl-io check
 
@@ -199,11 +209,11 @@ A dry run uses existing directory names to check whether the filesystem ignores 
 
 ### Unknown files
 
-A fetch writes a stamp called `.fwl-io.json` in the version directory. It records the record ID and dataset subdirectory. The inventory in the stamp lists the files that belong to the version. For a plain dataset it lists the downloaded files. For an archive it lists the extracted members.
+A fetch writes a stamp called `.fwl-io.json` in the version folder. It records the record ID and dataset subdirectory. The inventory in the stamp lists the files that belong to the version. For a plain dataset it lists the downloaded files. For an archive it lists the extracted members.
 
 Under each superseded or orphaned directory, the plan lists unknown paths relative to that directory. These include files absent from the inventory and symbolic links, even links with a listed name. Without an inventory, every file except the stamp counts as unknown. The check compares names only. It cannot detect your edits to a listed file or a stamp that already lists your own files. Empty subdirectories disappear with the version and do not appear in the list.
 
-If any selected directory contains unknown files, `--delete` refuses the whole plan unless you pass `--include-unknown-files`. Move files you need to keep outside the version directory. Read the new plan before you confirm. Neither `--yes` nor `--include-orphans` gives permission to delete unknown files.
+If any selected directory contains unknown files, `--delete` refuses the whole plan unless you pass `--include-unknown-files`. Move files you need to keep outside the version folder. Read the new plan before you confirm. Neither `--yes` nor `--include-orphans` gives permission to delete unknown files.
 
 ### When deletion stops
 
@@ -211,32 +221,14 @@ Deletion needs directory handles that exclude symbolic links, directory-relative
 
 The following conditions prevent deletion across the tree.
 
-- A manifest fails to load or conflicts with another manifest, or a dataset's version directory cannot be determined. The list of versions in use is incomplete.
+- A manifest fails to load or conflicts with another manifest, or a dataset's version folder cannot be determined. The list of versions in use is incomplete.
 - Part of the data root or a referenced version cannot be read. Prune checks inside referenced versions only for deletion, so the dry run can succeed first.
 - A fetch holds a lock anywhere on the tree, or a lock cannot be checked. The lock directory must be a plain directory and the entries must be regular files.
 - The plan includes a path outside the data root.
 
-### Fetch locks on shared trees
+### Locks and checks during removal
 
-Prune tries a shared, non-blocking lock on each lock file in read-only mode. It repeats the checks before each removal. The cost grows with both the number of lock files and the number of directories to remove.
-
-A warning about write or search access means that a fetch by this user can proceed without a lock. This can happen when a lock file is read-only, the lock directory lacks write or search permission, or the data root is read-only and has no lock directory yet. The warning alone does not stop deletion.
-
-A fetch can also proceed without a lock after a timeout or when locking is unavailable. On a filesystem without `flock`, remove stale files in `.fwl-io-locks` by hand only after all fetches stop. Use filelock 3.29.5 or later in every environment. With older versions, a process can hold a lock on a file whose name has disappeared.
-
-Locks can be local to a host, for example on NFS with `nolock` or `local_lock=flock`, or Lustre with `localflock`. On Linux NFS the check can release the same process's fetch lock. Never run prune and fetch in the same process.
-
-A fetch locks one file at a time, or an archive for the download and extraction. A local read needs no lock. Prune cannot detect a fetch between files or one that starts after the last check.
-
-### Between confirmation and removal
-
-Prune checks the installed manifests again. It removes only directories selected in both the confirmed plan and the new classification. A directory that disappeared is reported as gone. If a selected directory no longer qualifies or the list of unknown paths changes, prune keeps it and can still remove other approved directories.
-
-Each directory must remain inside the root on the same filesystem. It must be a plain directory, separate from referenced versions and free of links into it from those versions, even through a chain of links. Prune rejects mount points but cannot detect a bind mount of the same filesystem inside a version.
-
-Prune checks the stamp and files again, checks the locks and compares the directory and its parent by device and inode. It moves the directory into `.fwl-io-staging` under the data root. There it checks the directory identity and the unknown paths again before removal. If the checks fail, it tries to put the directory back. These checks cannot prevent a concurrent writer from changing the files after the last check.
-
-If removal fails part way or prune cannot return the directory, the report gives its path in staging. Later plans report directories left there. Fetch leaves `prune-*` entries alone. Check each directory for files you need before you remove it by hand.
+Prune checks the fetch locks and each directory again before it removes anything. It cannot detect every fetch, so stop all fetches on every host first. [Clean a data tree](../How-to/clean_data_tree.md) explains the limits.
 
 ### Exit status and Python functions
 

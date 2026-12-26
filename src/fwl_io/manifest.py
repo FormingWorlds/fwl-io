@@ -677,7 +677,7 @@ def _fetcher_of(ds: Dataset, data_root: str | Path | None = None, progress: bool
 def fetcher_for_key(key: str, data_root: str | Path | None = None, progress: bool = False):
     """Return the fetcher of the dataset ``key`` declared in an installed manifest.
 
-    It is the fetcher :func:`fetch_for` uses, with the same mirrors and checks, so a code
+    It is the fetcher ``fetch_for`` uses, with the same mirrors and checks, so a code
     that cannot import fwl-io can fetch or locate one dataset through the CLI.
 
     Parameters

@@ -23,9 +23,7 @@ fwl-io fetch --key star.spectra.solar
 
 The registry gives the expected files and checksums. Both examples have a DataverseNL pin, the identifier of a second copy to try if Zenodo fails. On a cluster, [prepare the files before submission](clusters.md).
 
-## Fetch by model name
-
-Use `fwl-io fetch <model>` to obtain the datasets that list the model in `required_by`. Neither example above names a model, so fetch both by key.
+To fetch every dataset that lists a model in `required_by`, use `fwl-io fetch <model>`. Neither example above names a model, so fetch both by key.
 
 ## 3. Get the path
 
@@ -35,7 +33,7 @@ fwl-io path atmos_clim.spectral_files.dayspring.48
 
 Dots in the key become folder boundaries. The command prints `$FWL_DATA/atmos_clim/spectral_files/dayspring/48/r15721749`. The record number puts each version in its own folder. Check any [separate download script](update_dataset.md#data-that-a-code-also-downloads-with-its-own-script) for a different version.
 
-The command checks the stamp and file presence. It exits with status 1 for an incomplete fetch. To recheck the checksums in these two plain datasets, repeat step 2. Extracted archives have [different checks](../Explanations/manifests.md#archive-datasets).
+The command checks the stamp and file presence. It exits with status 1 for an incomplete fetch. To recheck the checksums of these two plain datasets, run `fwl-io cache check --key <key>`. To repair a damaged file, repeat step 2. Extracted archives have [different checks](../Explanations/manifests.md#archive-datasets).
 
 ## 4. Pass the paths to the code
 

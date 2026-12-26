@@ -76,7 +76,7 @@ def fetch_zenodo_record(doi: str, api_base: str = ZENODO_API) -> dict:
 
 def in_community(record: dict) -> bool:
     """Whether a Zenodo record, as ``fetch_zenodo_record`` returns it, is an accepted
-    record of one of :data:`ZENODO_COMMUNITIES` (listed in ``metadata.communities``). An
+    record of one of ``ZENODO_COMMUNITIES`` (listed in ``metadata.communities``). An
     entry of another form is no match."""
     metadata = record.get('metadata') if isinstance(record, dict) else None
     listed = metadata.get('communities') if isinstance(metadata, dict) else None

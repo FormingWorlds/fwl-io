@@ -50,11 +50,7 @@ fwl-io reads its shared manifest and those supplied by installed packages throug
 
 The fetcher checks local files first. For a download it tries Zenodo, then the optional Dataverse mirror. It checks the download against the committed registry before installation. For a single tar or zip archive it extracts the contents and discards the archive. A per-file lock limits duplicate downloads where the filesystem supports it.
 
-Set `FWL_IO_OFFLINE=1` to use local data. An explicit `offline` argument to a fetch takes precedence. If you set `FWL_DATA_CACHE`, the fetcher can copy data from that folder even offline. Without a local or cached copy, the following errors apply.
-
-- A file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download.
-- A model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`.
-- A command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects.
+Set `FWL_IO_OFFLINE=1` to use local data. If you set `FWL_DATA_CACHE`, the fetcher can copy data from that folder even offline. A file in neither place raises an error instead of a download. [Environment variables](https://proteus-framework.org/fwl-io/Reference/environment/#offline-mode) lists the error of each command and the Python override.
 
 ## Adding a dataset
 
@@ -65,13 +61,4 @@ Set `FWL_IO_OFFLINE=1` to use local data. An explicit `offline` argument to a fe
 
 ## Development
 
-From a checkout, install the development dependencies with `pip install -e ".[develop]"`.
-
-```bash
-pytest -m "not slow"
-ruff check src tests
-ruff format --check src tests
-python tools/agents/check_agents_md.py
-```
-
-The pull request suite excludes `slow`. It uses a local HTTP server for downloads. Plain `pytest` also runs the live Zenodo checks and needs internet access.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development install and the checks to run before a pull request.

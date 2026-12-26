@@ -226,6 +226,17 @@ demo.melting_curves: ok, 2 file(s)
 all data present and verified
 ```
 
+### Use the files from Python
+
+Run this code in the same environment. The dictionary maps dataset keys to lists of file paths. Pass those paths to the model's reader.
+
+```python
+from fwl_io import fetch_for
+
+for path in fetch_for('demo')['demo.melting_curves']:
+    print(path.name, path)
+```
+
 The dataset works with Zenodo as its one source. Steps 7 to 9 give it a second source.
 
 ## 7. Try the mirror without a write
@@ -278,17 +289,6 @@ fwl-io check-mirrors
 ```
 
 Look for `PASS demo.melting_curves`. The summary covers all installed manifests. The number of served pins depends on those packages and which mirrors answered. A dataset without a mirror contributes to `datasets without a pin`. That count can be nonzero even when the demo passes.
-
-### Use the files from Python
-
-Run this code in the same environment. The dictionary maps dataset keys to lists of file paths. Pass those paths to the model's reader.
-
-```python
-from fwl_io import fetch_for
-
-for path in fetch_for('demo')['demo.melting_curves']:
-    print(path.name, path)
-```
 
 ### If a check times out
 

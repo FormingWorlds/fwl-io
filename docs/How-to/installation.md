@@ -20,14 +20,7 @@ cd fwl-io
 pip install -e ".[develop]"
 ```
 
-```bash
-pytest -m "not slow"
-ruff check src tests
-ruff format --check src tests
-python tools/agents/check_agents_md.py
-```
-
-The pull request suite excludes `slow`. It uses a local HTTP server for downloads. Plain `pytest` also runs the live Zenodo checks and needs internet access.
+Before a pull request, run the checks in [Contributing](../Community/CONTRIBUTING.md).
 
 ## Documentation build
 

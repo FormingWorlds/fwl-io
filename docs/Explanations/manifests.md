@@ -1,5 +1,7 @@
 # Manifests and registries
 
+A model result depends on the exact tables that the model reads. Two committed files fix them for each dataset. The manifest names the Zenodo record. The registry lists the files and their checksums. This page gives the format of both files, the order in which a fetch looks for a file, and the folder layout below `FWL_DATA`.
+
 ## Manifest schema
 
 A manifest lists datasets in TOML. Each dataset table contains a Zenodo version DOI. The dots in the table name separate folders. For example, these curves go in `interior/melting_curves/monteux_plus_600/r25570486` below the data root.
@@ -22,6 +24,10 @@ A group contains other tables. A dataset cannot contain tables. Arrays of tables
 
 ### Schema versions
 
+| Schema | From release | What it means |
+|---|---|---|
+| 1 | 26.7.22 | The dotted table key gives the location of a dataset. `subdir` is not a field. |
+
 The optional root field `manifest_schema` identifies the format of the manifest. Put it before the first table. The reader accepts the integer `1`. A Boolean, a number below 1 or a different schema fails validation. A newer schema needs a reader that supports it.
 
 An unknown field in a dataset or a misplaced field such as `required_by` in a group raises `ManifestSchemaError`. A table with a misspelt `zenodo` key can instead produce a missing pin error. The reader ignores unrelated scalar settings at the root.
@@ -38,7 +44,7 @@ Use `files` to select a non-empty list of unique names from a larger deposit. Th
 
 ## Registries
 
-Run `fwl-io sync` with the manifest path to generate `<dotted-key>.registry.txt` beside the manifest. Commit both files. Each registry line contains a relative file name and its checksum separated by whitespace. Names can include dots, mixed case and forward slashes for nested files. They cannot contain whitespace, backslashes or a parent path component (`..`). Absolute paths are invalid.
+Run `fwl-io sync` with the manifest path to generate `<dotted-key>.registry.txt` beside the manifest. Commit both files. Never edit a registry by hand. Each registry line contains a relative file name and its checksum separated by whitespace. Names can include dots, mixed case and forward slashes for nested files. They cannot contain whitespace, backslashes or a parent path component (`..`). Absolute paths are invalid.
 
 ## Discovery
 
@@ -69,7 +75,7 @@ Each physical domain has a folder. Both interior modules use `interior/` for the
 
 Naming rules for dataset directories: all lowercase snake_case; for datasets identified by a publication, author tag first and year second, then any descriptor (`baraffe_2015`, `zeng_2019`, `dk09_1tpa_elec_free`); datasets without a citation use their plain source or product name (`solar`, `phoenix`, `muscles`).
 
-Below its dataset directory, every dataset resolves into a version directory `r<zenodo-record-id>` derived from its manifest pin, so updated deposits land beside superseded ones instead of overwriting them. Fetching a dataset as a whole (the model-facing `fetch_for`) writes a `.fwl-io.json` stamp into its version directory, recording the schema version, the pinned DOI, the file checksums, and the fetch date, so a completed dataset directory or a shared read-only cache is self-describing.
+Below its dataset directory, every dataset resolves into a version folder `r<zenodo-record-id>` derived from its manifest pin, so updated deposits land beside superseded ones instead of overwriting them. Fetching a dataset as a whole (the model-facing `fetch_for`) writes a `.fwl-io.json` stamp into its version folder, recording the schema version, the pinned DOI, the file checksums, and the fetch date, so a completed dataset directory or a shared read-only cache is self-describing.
 
 ```
 FWL_DATA/
@@ -117,4 +123,4 @@ The tree holds **immutable fetched reference data only**: anything generated at 
 
 The shared manifest lists PROTEUS and Zalmoxis as consumers of `interior.eos.seager_2007` and `interior.mass_radius.zeng_2019`. The table maps the corresponding old folders to different keys under `interior_struct` and `observe`. Relocation considers those keys only when a provider declares them. Fetch the shared keys for the shared copies.
 
-The Chabrier archive unpacks with its own top-level directory, so its files sit one level below the version directory, in `interior/eos/chabrier_2021_hhe/r<recid>/EOS_Chabrier2021_HHe/`. The archive also holds macOS `._*` metadata files and a `.DS_Store`, which are extracted with it. `fwl-io relocate` reports the Chabrier dataset as unresolvable, since it is an archive dataset.
+The Chabrier archive unpacks with its own top-level directory, so its files sit one level below the version folder, in `interior/eos/chabrier_2021_hhe/r<recid>/EOS_Chabrier2021_HHe/`. The archive also holds macOS `._*` metadata files and a `.DS_Store`, which are extracted with it. `fwl-io relocate` reports the Chabrier dataset as unresolvable, since it is an archive dataset.

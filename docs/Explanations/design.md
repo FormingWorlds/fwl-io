@@ -1,6 +1,6 @@
 # Design decisions
 
-A calculation depends on the exact tables it reads. fwl-io separates the choice of a dataset version from the servers that supply its files.
+A calculation depends on the exact tables it reads. This page gives the reason for each main choice in fwl-io: who declares a dataset, how its version is fixed, which servers supply the files, and what happens without a network connection.
 
 ## One shared package, per-model data ownership
 
@@ -26,17 +26,13 @@ A fetch needs a data root, either an explicit path or `FWL_DATA`. A default in a
 
 A fetch can supply data from the local tree or copy it from `FWL_DATA_CACHE`. Set `FWL_IO_OFFLINE=1` to prevent downloads unless a caller explicitly requests online access.
 
-- A file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download.
-- A model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`.
-- A command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects.
-
-For an archive, the offline error identifies the version folder.
+[Environment variables](../Reference/environment.md#offline-mode) lists the error of each command.
 
 ## Inspect data without a fetch
 
 Use `fwl-io check` to inspect a model's data without downloading replacements. A fetch can write files even offline if the group cache supplies them. A check reports unreadable files, missing registries and manifest errors. It also reports a model with no declared data.
 
-An archive member is a file or folder inside an archive. The completion stamp is a small JSON file in the version folder. It records the registry and, for an archive, the extracted file names.
+[Archive datasets](manifests.md#archive-datasets) explains the completion stamp and why extracted files get only a presence check.
 
 ## Atomic placement, distinct failure classes
 

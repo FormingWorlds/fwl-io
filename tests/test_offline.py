@@ -31,12 +31,8 @@ NETWORK_COMMANDS = (
 )
 TEXTS = (
     'AGENTS.md',
-    'README.md',
-    'docs/Explanations/design.md',
-    'docs/How-to/clusters.md',
     'docs/Reference/cli.md',
     'docs/Reference/environment.md',
-    'docs/getting_started.md',
     'src/fwl_io/paths.py',
 )
 ROOT = Path(__file__).resolve().parents[1]

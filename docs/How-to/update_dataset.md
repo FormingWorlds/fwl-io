@@ -111,7 +111,7 @@ zenodo = "10.5281/zenodo.23278603"
 
     For a model check, fetch all the data it requires first. Then run `fwl-io check <model>`. An unavailable dataset elsewhere in that selection can fail the check. Read your key's line. Extracted members receive a presence check.
 
-9. Submit the manifest and any registry change in the repository that owns them. Check the new version DOI and remove the old mirror pin. Add a replacement only after verification. If names or formats change, coordinate a separate change in each affected model repository.
+9. Commit the manifest and the registry together, and open a pull request in the repository that owns them. It contains the new version DOI and the new registry of this dataset. It contains a `dataverse` line only if you checked a mirror of the new version. If file names or formats change, coordinate a separate change in each affected model repository.
 10. A maintainer reviews and merges the pull request. The package release carries the new pin.
 
 ### What happens to the mirror

@@ -31,7 +31,7 @@ mirror socket fails in bounded time instead of hanging the fetch.
 Concurrency: a burst of processes (for example many PROTEUS instances started
 together) that all miss the same file would otherwise each download it,
 hammering the mirrors and risking rate-limiting for the whole collaboration.
-:meth:`Fetcher.fetch` serialises fetchers of the *same* file with a per-target
+``Fetcher.fetch`` serialises fetchers of the *same* file with a per-target
 inter-process lock and re-checks the target under it, so only the first process
 downloads and the rest reuse the completed file; distinct files still fetch in
 parallel. The lock lives on the shared data root and is coherent across nodes
@@ -207,7 +207,7 @@ class Fetcher:
 
     A dataset pinned to a Zenodo version DOI lands in a per-version directory
     ``<data_root>/<subdir>/r<record-id>``, so an updated deposit is placed
-    beside its predecessor rather than overwriting it, and :meth:`fetch_all`
+    beside its predecessor rather than overwriting it, and ``fetch_all``
     writes a ``.fwl-io.json`` provenance stamp there so the completed
     directory is self-describing. A source given only as ``base_urls`` (no
     Zenodo pin) keeps the bare ``<data_root>/<subdir>``.
@@ -505,7 +505,7 @@ class Fetcher:
         """Fetch every registry file, then stamp the version directory.
 
         The stamp is written here (the whole-dataset operation), not by an
-        individual :meth:`fetch`, so a version directory populated one file at
+        individual ``fetch``, so a version directory populated one file at
         a time is not stamped until a ``fetch_all`` completes it. A stamp-write
         failure never fails the fetch: the data is already in place. An archive
         dataset is downloaded, verified, and extracted as one operation.
@@ -517,7 +517,7 @@ class Fetcher:
         return paths
 
     def is_fetched(self) -> bool:
-        """Return whether a completed :meth:`fetch_all` left this dataset in place.
+        """Return whether a completed ``fetch_all`` left this dataset in place.
 
         That is a current stamp and every registry file present, or for an archive dataset
         every member the stamp records. Contents are not hashed again; ``fwl-io check``
@@ -862,7 +862,7 @@ def create_fetcher(
     extract: str | None = None,
     lock_timeout: float = _LOCK_TIMEOUT_S,
 ) -> Fetcher:
-    """Create a :class:`Fetcher` for one dataset.
+    """Create a ``Fetcher`` for one dataset.
 
     Parameters
     ----------
