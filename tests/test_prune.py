@@ -356,7 +356,7 @@ def test_failed_restore_keeps_and_reports_late_files(tmp_path, monkeypatch):
 
 
 def test_prune_dry_run_advice_requires_possible_deletion(tmp_path, monkeypatch, capsys):
-    """Do not recommend deletion without candidates or platform support."""
+    """Do not recommend deletion without selected versions or platform support."""
     from fwl_io.cli import main
 
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
@@ -366,8 +366,13 @@ def test_prune_dry_run_advice_requires_possible_deletion(tmp_path, monkeypatch, 
     assert main(args) == 0
     text = capsys.readouterr().out
     assert 'nothing to prune' in text and 'pass --delete' not in text
-    _make_tree(root)
+    tree = _make_tree(root)
     assert main(args) == 0
+    assert 'pass --delete' in capsys.readouterr().out
+    shutil.rmtree(tree['superseded'])
+    assert main(args) == 0
+    assert 'nothing to prune' in capsys.readouterr().out
+    assert main([*args, '--include-orphans']) == 0
     assert 'pass --delete' in capsys.readouterr().out
     monkeypatch.setattr('fwl_io.fs_guard._DIR_FD_OK', False)
     assert main(args) == 0
@@ -3320,13 +3325,14 @@ def test_prune_recognises_equivalent_stamp_paths(tmp_path, monkeypatch, name):
 
 
 def test_prune_reports_lock_once_and_keeps_plan_on_refusal(tmp_path, monkeypatch):
-    """Both deletion routes report a held lock once and retain the refusal reason."""
+    """The plan and both deletion routes report a held lock once."""
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
     _make_tree(root)
     plan = plan_prune(data_root=root)
     _stamped_version(root, SUBDIR, '12345678')
     with FileLock(str(root / _LOCK_DIRNAME / 'held.lock'), timeout=0):
+        assert plan_prune(data_root=root).summary().count('a fetch lock is held') == 1
         result = apply_prune(plan, data_root=root)
         assert not result.ok and result.candidates == plan.candidates
         direct = prune_versions(data_root=root, delete=True)

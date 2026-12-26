@@ -1720,6 +1720,20 @@ def test_cache_requires_relative_archive_paths(http_server, tmp_path, monkeypatc
     assert (directory / 'm0p1.txt').read_bytes() == b'0.1\n'
 
 
+def test_local_archive_tree_with_one_unsafe_member_name_stays_usable(http_server, tmp_path):
+    """A name outside the version directory is left out of the local list, not refused."""
+    base_url, root = http_server
+    registry = _serve_archive(root, 'tracks.tar', ARCHIVE_MEMBERS, 'tar')
+    fetcher = _archive_fetcher(base_url, registry, tmp_path, 'tar')
+    fetcher.fetch_all()
+    stamp = tmp_path / VERSIONED / '.fwl-io.json'
+    record = json.loads(stamp.read_text())
+    stamp.write_text(json.dumps(dict(record, members=[*record['members'], '../x'])))
+    assert fetcher.recorded_members() == ['m0p1.txt', 'nested/m1p0.txt']
+    again = _archive_fetcher(base_url, registry, tmp_path, 'tar')
+    assert len(again.fetch_all(offline=True)) == 2
+
+
 @pytest.mark.parametrize('bad', ['outside', 'link', 'nonstring', 'loop', 'nul', 'trailing'])
 def test_cache_refuses_partial_member_lists(http_server, tmp_path, monkeypatch, bad):
     """A valid member cannot make an invalid second member safe to omit."""
