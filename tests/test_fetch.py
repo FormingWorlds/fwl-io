@@ -2,8 +2,11 @@ import hashlib
 import io
 import json
 import logging
+import multiprocessing as mp
+import os
 import socket
 import ssl
+import stat
 import tarfile
 import zipfile
 from datetime import datetime, timedelta
@@ -49,6 +52,53 @@ def test_download_verify_and_place(sample_files, tmp_path):
     assert not list(path.parent.glob('tmp*')), 'no temporary files in the dataset dir'
     staging = tmp_path / '.fwl-io-staging'
     assert not any(staging.iterdir()), 'staging is empty after a clean fetch'
+
+
+def _fetch_under_mask(mask, base_url, registry, archive, root):
+    """Fetch in a child so the mask cannot affect the test runner."""
+    os.umask(mask)
+    _fetcher(base_url, registry, root / 'web', zenodo=ZENODO).fetch_all()
+    _archive_fetcher(base_url, archive, root / 'archive', 'zip').fetch_all()
+    os.environ['FWL_DATA_CACHE'] = str(root / 'web')
+    _fetcher(base_url, registry, root / 'offline', zenodo=ZENODO).fetch_all(offline=True)
+
+
+@pytest.mark.parametrize(('mask', 'expected'), [(0o002, 0o664), (0o022, 0o644), (0o077, 0o600)])
+def test_new_files_follow_umask(sample_files, http_server, tmp_path, mask, expected):
+    """Downloads, cache copies and stamps get normal file permissions."""
+    base_url, registry = sample_files
+    archive = _serve_archive(http_server[1], 'tracks.zip', ARCHIVE_MEMBERS, 'zip')
+    worker = mp.get_context('spawn').Process(
+        target=_fetch_under_mask, args=(mask, base_url, registry, archive, tmp_path)
+    )
+    worker.start()
+    worker.join(30)
+    if worker.is_alive():
+        worker.terminate()
+        worker.join()
+    assert worker.exitcode == 0
+    files = [
+        tmp_path / source / VERSIONED / '.fwl-io.json' for source in ('web', 'offline', 'archive')
+    ]
+    for source in ('web', 'offline'):
+        data = tmp_path / source / VERSIONED / 'alpha.dat'
+        assert data.read_bytes() == b'0.1 0.2 0.3\n'
+        files.append(data)
+        assert not any((tmp_path / source / '.fwl-io-staging').iterdir())
+    assert [stat.S_IMODE(path.stat().st_mode) for path in files] == [expected] * len(files)
+
+
+def test_repeat_fetch_preserves_private_modes(sample_files, tmp_path):
+    """A local hit leaves a private file and its stamp alone."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
+    paths = [*fetcher.fetch_all(), tmp_path / VERSIONED / '.fwl-io.json']
+    for path in paths:
+        path.chmod(0o600)
+    fetcher.fetch_all(offline=True)
+    for path in paths:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert path.read_bytes()
 
 
 def test_a_stale_prune_remnant_in_staging_is_cleaned_before_a_fetch(sample_files, tmp_path):
@@ -192,6 +242,7 @@ def test_local_placement_failure_is_not_a_mirror_failure(sample_files, tmp_path)
     try:
         with pytest.raises(PermissionError):
             fetcher.fetch('alpha.dat')
+        assert not any((tmp_path / '.fwl-io-staging').iterdir())
     finally:
         blocker.chmod(0o755)
 
