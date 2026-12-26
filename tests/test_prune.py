@@ -317,6 +317,64 @@ def test_prune_checks_staged_names_before_deletion(tmp_path, monkeypatch):
     assert (folder / 'data.dat').read_bytes() == _SUPERSEDED_BYTES
 
 
+def test_failed_restore_keeps_and_reports_late_files(tmp_path, monkeypatch):
+    """Fetch cleanup must spare a version that prune could not return to its path."""
+    from fwl_io import create_fetcher
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    (folder / 'local').mkdir()
+    os.utime(folder, (1, 1))
+    rename = os.rename
+
+    def replace_at_move(src, dst, **kwargs):
+        """Recreate the original path before prune can return the changed directory."""
+        if src == folder.name:
+            (folder / 'local/late.csv').write_bytes(b'keep')
+            rename(src, dst, **kwargs)
+            (folder / 'local').mkdir(parents=True)
+            return
+        return rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, 'rename', replace_at_move)
+    result = prune_versions(data_root=root, delete=True)
+    later = plan_prune(data_root=root)
+    [staged] = later.staged_remnants
+    late = staged / 'local/late.csv'
+    assert late.read_bytes() == b'keep'
+    assert result.problems[0].state == REMOVE_FAILED
+    assert str(staged) in result.summary()
+    fetcher = create_fetcher(
+        subdir=SUBDIR, zenodo=ZENODO, registry={'data.dat': 'sha256:' + 'a' * 64}, data_root=root
+    )
+    fetcher._staging_dir()
+    assert late.is_file() and late.read_bytes() == b'keep'
+    assert 'local/late.csv' in result.summary()
+    assert 'check for files you need' in later.summary()
+    assert (folder / 'local').is_dir()
+
+
+def test_prune_dry_run_advice_requires_possible_deletion(tmp_path, monkeypatch, capsys):
+    """Do not recommend deletion without candidates or platform support."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    root.mkdir()
+    args = ['prune', '--data-root', str(root)]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert 'nothing to prune' in text and 'pass --delete' not in text
+    _make_tree(root)
+    assert main(args) == 0
+    assert 'pass --delete' in capsys.readouterr().out
+    monkeypatch.setattr('fwl_io.fs_guard._DIR_FD_OK', False)
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert 'not supported on this platform' in text and 'pass --delete' not in text
+
+
 def test_prune_lock_taken_during_final_walk(tmp_path, monkeypatch):
     """A fetch can acquire a lock while prune inspects a large tree."""
     import fwl_io.prune as prune
@@ -1541,7 +1599,7 @@ def test_a_failed_delete_leaves_the_remnant_in_staging_and_names_it(tmp_path, mo
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     later = plan_prune(data_root=root)
     assert later.staged_remnants == (staged[0],), 'every later plan still reports the remnant'
-    assert 'partly deleted version dir(s) left in' in later.summary()
+    assert 'check for files you need' in later.summary()
 
 
 def test_a_failed_move_aside_leaves_the_directory_whole(tmp_path, monkeypatch):
@@ -2144,6 +2202,7 @@ def test_a_symlink_loop_in_a_referenced_version_refuses_without_raising(tmp_path
 
     assert report.scan_error is not None
     assert 'a referenced version cannot be fully read' in report.scan_error
+    assert report.apply_refusal and report.scan_error in report.apply_refusal
     assert not report.removed and dirs['superseded'].is_dir()
     assert not report.ok
 
@@ -3241,7 +3300,7 @@ def test_a_failing_close_does_not_escape_the_lock_probe(tmp_path, monkeypatch):
     assert closed
 
 
-@pytest.mark.parametrize('name', ['./data.dat', 'Grid//./table', 'DATA.DAT'])
+@pytest.mark.parametrize('name', ['./data.dat', 'Grid//./table', 'DATA.DAT', 'data.dat/'])
 def test_prune_recognises_equivalent_stamp_paths(tmp_path, monkeypatch, name):
     """Match normalised paths and respect the filesystem's case rules."""
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
@@ -3256,7 +3315,7 @@ def test_prune_recognises_equivalent_stamp_paths(tmp_path, monkeypatch, name):
     stamp.write_text(json.dumps(record))
     if (folder / _STAMP_FILENAME.upper()).exists():
         stamp.rename(folder / _STAMP_FILENAME.upper())
-    expected = () if (folder / name).is_file() else ('data.dat',)
+    expected = () if not name.endswith('/') and (folder / name).is_file() else ('data.dat',)
     assert plan_prune(data_root=root).superseded[0].unknown_files == expected
 
 
@@ -3272,4 +3331,5 @@ def test_prune_reports_lock_once_and_keeps_plan_on_refusal(tmp_path, monkeypatch
         assert not result.ok and result.candidates == plan.candidates
         direct = prune_versions(data_root=root, delete=True)
         assert not direct.ok and direct.summary().count('a fetch lock is held') == 1
+        assert direct.apply_refusal == direct.lock_problem
         assert 'at apply time' not in direct.summary()
