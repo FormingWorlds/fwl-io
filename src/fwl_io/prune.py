@@ -49,6 +49,7 @@ from pathlib import Path, PurePosixPath
 
 from fwl_io.fetch import (
     _LOCK_DIRNAME,
+    _PRUNE_PREFIX,
     _RESERVED_DIRNAMES,
     _STAGING_DIRNAME,
     _STAMP_FILENAME,
@@ -259,7 +260,7 @@ class PruneReport:
             # The reason deletion is refused: a version listed superseded above
             # could be the referenced one whose pin this run failed to read.
             closing += f'; reference set is INCOMPLETE ({_INCOMPLETE}), so nothing can be deleted'
-        if self.lock_problem is not None:
+        if self.lock_problem is not None and self.lock_problem != self.apply_refusal:
             closing += f'; {self.lock_problem}, so nothing can be deleted'
         if self.apply_refusal is not None:
             closing += f'; deletion was refused at apply time ({self.apply_refusal})'
@@ -267,8 +268,8 @@ class PruneReport:
         lines.extend(f'WARNING: {warning}' for warning in self.lock_warnings)
         if self.staged_remnants:
             lines.append(
-                f'{len(self.staged_remnants)} partly deleted version dir(s) left in '
-                f'{self.staged_remnants[0].parent} by an earlier prune; delete them by hand'
+                f'{len(self.staged_remnants)} version dir(s) left in '
+                f'{self.staged_remnants[0].parent} by an earlier prune; check for files you need'
             )
         return '\n'.join(lines)
 
@@ -482,10 +483,10 @@ def _scan(
 
 
 def _staged_remnants(root: Path) -> tuple[Path, ...]:
-    """Leftovers of removals that failed part way, which the scan never enters."""
+    """Versions left in staging after an interrupted removal or failed restore."""
     staging = root / _STAGING_DIRNAME
     try:
-        return tuple(sorted(p for p in staging.glob('prune-*') if _is_plain_dir(p)))
+        return tuple(sorted(p for p in staging.glob(f'{_PRUNE_PREFIX}*') if _is_plain_dir(p)))
     except OSError:
         return ()
 
@@ -657,15 +658,11 @@ def _remove_checked(
 ) -> PruneCandidate:
     """Repeat every guard on one candidate, then move it into staging and delete it.
 
-    The filesystem, not-referenced, stamp, leaf, link and fetch-lock checks
-    run here rather than being trusted from the plan; the caller checked
-    containment and opened ``parent_fd``. Right
-    before the move, the candidate and its parent are checked once more to be
-    the entries the checks read, and the moved entry is compared by device
-    and inode after the move and put back if it differs. The move into the
-    staging directory is atomic, so a deletion that fails part way leaves its
-    remnant in staging, named in the result, and never a stampless tree at
-    the old path.
+    The caller checks containment and opens ``parent_fd``. Check references,
+    files, links and fetch locks before the atomic move. Compare the device
+    and inode again in staging and repeat the stamp and unknown file checks.
+    If any check fails, try to return the directory to its original path.
+    Report the staging path if the restore or the deletion fails.
 
     This assumes that no other process renames or replaces directories under
     the data root during a run; an fwl-io fetch is kept out only while it holds
@@ -698,7 +695,7 @@ def _remove_checked(
         return _refuse('a referenced file symlinks into this directory; not removed')
 
     def _check_files(directory: Path) -> PruneCandidate | None:
-        """Check the original version name even after the move into staging."""
+        """Refuse an invalid stamp or a change to the list of unknown files."""
         problem, unknown = _inspect_version(directory, rel, case_insensitive=case_insensitive)
         if problem is not None:
             return _refuse(f'{problem}; not removed')
@@ -713,7 +710,7 @@ def _remove_checked(
     if lock_problem is not None:
         return _refuse(f'{lock_problem}; not removed')
     staging = root / _STAGING_DIRNAME
-    staged_name = f'prune-{uuid.uuid4().hex}'
+    staged_name = f'{_PRUNE_PREFIX}{uuid.uuid4().hex}'
     staged = staging / staged_name
     try:
         root_fd = _open_dir_below(root, ())
@@ -746,7 +743,11 @@ def _remove_checked(
             try:
                 os.rename(staged_name, name, src_dir_fd=staging_fd, dst_dir_fd=parent_fd)
             except OSError as exc:
-                return _failed(f'changed during prune; moved to {staged}, not put back ({exc})')
+                return replace(
+                    refusal,
+                    state=REMOVE_FAILED,
+                    detail=f'changed during prune; moved to {staged}, not put back ({exc})',
+                )
             return refusal
         try:
             shutil.rmtree(staged_name, dir_fd=staging_fd)
@@ -759,7 +760,7 @@ def _remove_checked(
                 return _failed(f'moved to {staged}, deletion not confirmed ({exc}; {stat_exc})')
             else:
                 return _failed(
-                    f'moved to {staged} but not fully deleted ({exc}); delete it by hand'
+                    f'moved to {staged} but not fully deleted ({exc}); check for files you need'
                 )
     finally:
         os.close(staging_fd)
@@ -901,7 +902,7 @@ def prune_versions(
         include_unknown_files=include_unknown_files,
     )
     if refusal:
-        return _refused(report, refusal) if report.ok else report
+        return _refused(report, refusal)
     targets = _target_states(include_orphans=include_orphans)
     results = [
         _remove_one(

@@ -51,15 +51,8 @@ def test_download_verify_and_place(sample_files, tmp_path):
     assert not any(staging.iterdir()), 'staging is empty after a clean fetch'
 
 
-def test_a_stale_prune_remnant_in_staging_is_cleaned_before_a_fetch(sample_files, tmp_path):
-    """A leftover ``prune-*`` directory in staging ages out like any other stale entry.
-
-    A ``fwl-io prune`` run that fails part way through a removal leaves a
-    ``prune-<uuid>`` directory behind in the same staging directory a fetch
-    uses. The age-based cleanup in ``_staging_dir`` does not single out its
-    own leftovers by name, so an old-enough remnant from prune is removed the
-    same way an old-enough remnant of the fetcher's own would be.
-    """
+def test_fetch_cleans_its_stale_files_but_spares_prune_remnants(sample_files, tmp_path):
+    """A failed restore can leave user files in a directory with an old timestamp."""
     import os
     import time
 
@@ -73,11 +66,15 @@ def test_a_stale_prune_remnant_in_staging_is_cleaned_before_a_fetch(sample_files
     (remnant / 'leftover.dat').write_bytes(b'x')
     old = time.time() - _STAGING_MAX_AGE_S - 1
     os.utime(remnant, (old, old))
+    stale = staging / 'tmp-old'
+    stale.mkdir()
+    os.utime(stale, (old, old))
 
     fetcher = _fetcher(base_url, registry, tmp_path)
     fetcher.fetch('alpha.dat')
 
-    assert not remnant.exists()
+    assert not stale.exists()
+    assert (remnant / 'leftover.dat').read_bytes() == b'x'
 
 
 def test_existing_valid_file_is_not_refetched(sample_files, tmp_path):
@@ -1720,4 +1717,50 @@ def test_cache_requires_relative_archive_paths(http_server, tmp_path, monkeypatc
     monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
     with pytest.raises(OfflineDataError):
         _archive_fetcher(base_url, registry, tmp_path / 'data', 'tar').fetch_all(offline=True)
+    assert (directory / 'm0p1.txt').read_bytes() == b'0.1\n'
+
+
+def test_local_archive_tree_with_one_unsafe_member_name_stays_usable(http_server, tmp_path):
+    """A name outside the version directory is left out of the local list, not refused."""
+    base_url, root = http_server
+    registry = _serve_archive(root, 'tracks.tar', ARCHIVE_MEMBERS, 'tar')
+    fetcher = _archive_fetcher(base_url, registry, tmp_path, 'tar')
+    fetcher.fetch_all()
+    stamp = tmp_path / VERSIONED / '.fwl-io.json'
+    record = json.loads(stamp.read_text())
+    stamp.write_text(json.dumps(dict(record, members=[*record['members'], '../x'])))
+    assert fetcher.recorded_members() == ['m0p1.txt', 'nested/m1p0.txt']
+    again = _archive_fetcher(base_url, registry, tmp_path, 'tar')
+    assert len(again.fetch_all(offline=True)) == 2
+
+
+@pytest.mark.parametrize('bad', ['outside', 'link', 'nonstring', 'loop', 'nul', 'trailing'])
+def test_cache_refuses_partial_member_lists(http_server, tmp_path, monkeypatch, bad):
+    """A valid member cannot make an invalid second member safe to omit."""
+    base_url, root = http_server
+    registry = _serve_archive(root, 'tracks.tar', ARCHIVE_MEMBERS, 'tar')
+    cache = tmp_path / 'cache'
+    _archive_fetcher(base_url, registry, cache, 'tar').fetch_all()
+    directory = cache / VERSIONED
+    stamp = directory / '.fwl-io.json'
+    record = json.loads(stamp.read_text())
+    member = directory / 'nested/m1p0.txt'
+    assert record['members'] == ['m0p1.txt', 'nested/m1p0.txt']
+    if bad in ('link', 'loop'):
+        outside = member.rename(tmp_path / 'outside')
+        member.symlink_to(outside if bad == 'link' else member)
+    else:
+        invalid = {
+            'outside': '../x',
+            'nonstring': None,
+            'nul': 'a\x00b',
+            'trailing': 'nested/m1p0.txt/',
+        }
+        record['members'][1] = invalid[bad]
+        stamp.write_text(json.dumps(record))
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+    target = _archive_fetcher(base_url, registry, tmp_path / 'data', 'tar')
+    with pytest.raises(OfflineDataError):
+        target.fetch_all(offline=True)
+    assert not target.target_dir.exists()
     assert (directory / 'm0p1.txt').read_bytes() == b'0.1\n'

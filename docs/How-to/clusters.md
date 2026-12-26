@@ -42,4 +42,4 @@ Use one writer to populate archive datasets before other jobs read them. Give jo
 
 A fetch normally takes a lock under `.fwl-io-locks` for the file it needs. Other jobs wait and check the result again. If locks fail or the wait exceeds the timeout, the fetcher warns and can continue without a lock. Set `lock_timeout` in Python to change the wait.
 
-Temporary downloads and cache copies use `.fwl-io-staging`. The fetcher removes stale entries older than a day when it prepares this folder. A local read alone need not trigger cleanup. Use the data checks above instead of counting files in these internal directories.
+Temporary downloads and cache copies use `.fwl-io-staging`. When a fetch prepares this folder, it removes temporary downloads and copies older than a day. It leaves `prune-*` directories for [manual recovery](../Reference/cli.md#between-confirmation-and-removal). A local read alone need not trigger cleanup. Use the data checks above instead of counting files in these internal directories.

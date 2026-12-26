@@ -237,15 +237,17 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         include_unknown_files=args.include_unknown_files,
         allow_empty_reference_set=args.allow_empty_reference_set,
     )
+    refusal = _delete_unsupported() or refusal
+    targets = list(plan.superseded) + (list(plan.orphaned) if args.include_orphans else [])
     if not args.delete:
-        advice = refusal or 'pass --delete to remove the selected versions'
+        advice = refusal or (
+            'pass --delete to remove the selected versions' if targets else 'nothing to prune'
+        )
         print(f'dry run: nothing was deleted; {advice}')
         return 0 if plan.ok else 1
-    refusal = _delete_unsupported() or refusal
     if refusal is not None:
         print(f'fwl-io: not deleting anything, {refusal}', file=sys.stderr)
         return 1
-    targets = list(plan.superseded) + (list(plan.orphaned) if args.include_orphans else [])
     if not targets:
         print('nothing to prune')
         return 0

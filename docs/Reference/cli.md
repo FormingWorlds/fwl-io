@@ -171,7 +171,7 @@ fwl-io prune [--data-root PATH] [--delete] [--include-orphans] [--yes] \
     [--allow-empty-reference-set] [--include-unknown-files]
 ```
 
-A dataset pinned to a Zenodo record lives at `<data-root>/<subdir>/r<record-id>`. When the pin changes, the fetcher puts the new version beside the old one. Run `fwl-io prune` to see which versions the installed manifests no longer use and how much space they occupy.
+A dataset pinned to a Zenodo record lives at `<data-root>/<subdir>/r<record-id>`. When the pin changes, the fetcher puts the new version beside the old one. Run `fwl-io prune` to see which versions the installed manifests no longer use and how much space they occupy. This deletes nothing. Add `--delete` to remove old versions.
 
 **Check all environments that share the data root before you delete anything.** A version that this environment no longer uses can still be essential to another one. Stop all fetches and other changes to the tree on every host before deletion.
 
@@ -184,13 +184,13 @@ The default is a dry run. It prints a plan with the size of each directory and t
 | `--data-root PATH` | Inspect this directory instead of the configured data root. |
 | `--delete` | Remove superseded directories after confirmation. |
 | `--include-orphans` | Also select orphaned directories. |
-| `--allow-empty-reference-set` | Allow orphan removal even if the installed manifests declare no datasets. Check the installation first. |
+| `--allow-empty-reference-set` | Allow orphan removal even if the installed manifests declare no datasets. Check the installation first. This option has no effect without `--include-orphans`. |
 | `--include-unknown-files` | Permit deletion of the unknown files listed for all selected directories. |
 | `--yes` | Skip the confirmation prompt. All other checks still apply. |
 
 ### How to read the plan
 
-- **Referenced** means a current pin uses the directory. It stays.
+- **Referenced** means a current pin uses the directory. It stays. All referenced versions together form the reference set.
 - **Superseded** means an installed manifest uses the dataset subdirectory but no current pin uses this version.
 - **Orphaned** means no installed manifest uses the dataset subdirectory.
 - **Unrecognised** means the directory cannot be identified as a separate version that is safe to remove. It stays. Examples include a missing or mismatched stamp, a nested stamp or version, a subdirectory on another filesystem and an incomplete directory scan.
@@ -199,7 +199,7 @@ A dry run uses existing directory names to check whether the filesystem ignores 
 
 ### Unknown files
 
-A fetch writes a stamp called `.fwl-io.json` in the version directory. It records the record ID and dataset subdirectory. For a plain dataset the file list identifies its files. For an archive the extracted member list identifies them.
+A fetch writes a stamp called `.fwl-io.json` in the version directory. It records the record ID and dataset subdirectory. The inventory in the stamp lists the files that belong to the version. For a plain dataset it lists the downloaded files. For an archive it lists the extracted members.
 
 Under each superseded or orphaned directory, the plan lists unknown paths relative to that directory. These include files absent from the inventory and symbolic links, even links with a listed name. Without an inventory, every file except the stamp counts as unknown. The check compares names only. It cannot detect your edits to a listed file or a stamp that already lists your own files. Empty subdirectories disappear with the version and do not appear in the list.
 
@@ -236,7 +236,7 @@ Each directory must remain inside the root on the same filesystem. It must be a 
 
 Prune checks the stamp and files again, checks the locks and compares the directory and its parent by device and inode. It moves the directory into `.fwl-io-staging` under the data root. There it checks the directory identity and the unknown paths again before removal. If the checks fail, it tries to put the directory back. These checks cannot prevent a concurrent writer from changing the files after the last check.
 
-If removal fails part way, prune reports the staging path. Later plans list remnants. Recover files you need promptly. A later fetch can clear staging entries whose last modification was more than a day ago.
+If removal fails part way or prune cannot return the directory, the report gives its path in staging. Later plans report directories left there. Fetch leaves `prune-*` entries alone. Check each directory for files you need before you remove it by hand.
 
 ### Exit status and Python functions
 
