@@ -93,6 +93,8 @@ def test_new_plain_files_and_stamps_follow_umask(
         assert not any((tmp_path / source / '.fwl-io-staging').iterdir())
     assert stat.S_IMODE((tmp_path / 'web' / VERSIONED / 'beta.dat').stat().st_mode) == 0o640
     files.append(tmp_path / 'offline' / VERSIONED / 'beta.dat')
+    assert files[-1].read_bytes() == (tmp_path / 'web' / VERSIONED / 'beta.dat').read_bytes()
+    assert not any((tmp_path / 'archive' / '.fwl-io-staging').iterdir())
     assert [stat.S_IMODE(path.stat().st_mode) for path in files] == [expected] * len(files)
 
 
@@ -181,17 +183,38 @@ def test_cache_cleanup_failure_after_placement(sample_files, tmp_path, monkeypat
     monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
     fetcher = _fetcher(base_url, registry, tmp_path / 'data')
     target = fetcher.fetch('alpha.dat', offline=True)
+    assert os.rmdir.called
     assert target.read_bytes() == source.read_bytes()
     assert any(r['source'] == f'cache:{cache}' for r in fetcher.provenance())
 
 
-def test_registry_name_can_match_a_temporary_name(http_server, tmp_path):
-    """An upper-case file name must work on a case-insensitive volume."""
+def test_matching_download_mode_needs_no_copy(sample_files, tmp_path, monkeypatch):
+    """A mount that rejects chmod can still place an unchanged download directly."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path)
+    sample = tmp_path / 'sample'
+    sample.write_bytes(b'0.1 0.2 0.3\n')
+    inode = sample.stat().st_ino
+    monkeypatch.setattr(
+        fetcher, '_retrieve_from_mirrors', Mock(return_value=(str(sample), base_url))
+    )
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
+    target = fetcher.fetch('alpha.dat')
+    assert target.read_bytes() == b'0.1 0.2 0.3\n'
+    assert target.stat().st_ino == inode
+
+
+@pytest.mark.parametrize('name', ['.MODE', 'data', 'download', '0' * 32])
+def test_registry_name_can_match_a_temporary_name(http_server, tmp_path, name):
+    """A registry name cannot collide with the permission sample."""
+    import uuid
+
     base_url, root = http_server
-    (root / '.MODE').write_bytes(b'data')
-    registry = {'.MODE': 'sha256:' + hashlib.sha256(b'data').hexdigest()}
-    path = _fetcher(base_url, registry, tmp_path).fetch('.MODE')
-    assert path.name == '.MODE'
+    (root / name).write_bytes(b'data')
+    registry = {name: 'sha256:' + hashlib.sha256(b'data').hexdigest()}
+    with patch('uuid.uuid4', return_value=uuid.UUID(int=0)):
+        path = _fetcher(base_url, registry, tmp_path).fetch(name)
+    assert path.name == name
     assert path.read_bytes() == b'data'
 
 
