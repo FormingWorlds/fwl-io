@@ -90,7 +90,14 @@ def _write_manifest(tmp_path):
 
 def _stamp_text(record_id, subdir):
     """The body of a minimal valid fetcher stamp for ``subdir``/r``record_id``."""
-    return json.dumps({'schema': 1, 'record_id': record_id, 'subdir': subdir})
+    return json.dumps(
+        {
+            'schema': 1,
+            'record_id': record_id,
+            'subdir': subdir,
+            'files': {'data.dat': 'sha256:' + 'a' * 64},
+        }
+    )
 
 
 def _write_stamp(directory, record_id, subdir):
@@ -136,6 +143,99 @@ def _make_tree(root):
 def _states(report):
     """Map each candidate's posix rel path to its classified state."""
     return {c.rel: c.state for c in report.candidates}
+
+
+@pytest.mark.parametrize('which', ['superseded', 'orphaned'])
+def test_prune_lists_unknown_files_and_requires_separate_consent(
+    tmp_path, monkeypatch, capsys, which
+):
+    """Neither --yes nor permission to remove orphans covers extra files."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    dirs = _make_tree(root)
+    folder = dirs[which]
+    (folder / 'local').mkdir()
+    (folder / 'local/notes.txt').write_bytes(b'notes')
+    (folder / 'other').symlink_to(dirs['referenced'], target_is_directory=True)
+    (dirs['referenced'] / 'private').write_bytes(b'private')
+    args = ['prune', '--data-root', str(root)]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert 'local/notes.txt' in text and 'other' in text
+    assert 'private' not in text and 'data.dat' not in text
+    args += ['--delete', '--yes']
+    if which == 'orphaned':
+        args.append('--include-orphans')
+    assert main(args) == 1
+    assert '--include-unknown-files' in capsys.readouterr().err
+    assert (folder / 'local/notes.txt').read_bytes() == b'notes'
+    assert dirs['superseded'].exists()
+    assert main([*args, '--include-unknown-files']) == 0
+    assert not folder.exists()
+    assert (dirs['referenced'] / 'private').read_bytes() == b'private'
+
+
+@pytest.mark.parametrize('direct', [True, False])
+def test_prune_preserves_unlisted_files_in_both_apis(tmp_path, monkeypatch, direct):
+    """A user file blocks removal even in a stamped directory."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    user = folder / 'results.csv'
+    user.write_bytes(b'keep')
+    if direct:
+        report = prune_versions(data_root=root, delete=True)
+    else:
+        report = apply_prune(plan_prune(data_root=root), data_root=root)
+    assert user.read_bytes() == b'keep'
+    assert not report.ok and not report.removed
+    assert 'results.csv' in report.summary()
+
+
+@pytest.mark.parametrize('inventory', [{}, {'files': []}, {'extract': 'tar', 'members': [[]]}])
+def test_prune_cannot_assume_ownership_without_inventory(tmp_path, monkeypatch, inventory):
+    """An incomplete stamp cannot vouch for a file by name."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    stamp = {'schema': 1, 'record_id': OLD_RECID, 'subdir': SUBDIR, **inventory}
+    (folder / _STAMP_FILENAME).write_text(json.dumps(stamp))
+    report = prune_versions(data_root=root, delete=True)
+    assert not report.ok and 'data.dat' in report.summary()
+    assert (folder / 'data.dat').read_bytes() == _SUPERSEDED_BYTES
+
+
+def test_prune_compares_archive_members_and_rechecks_after_confirmation(tmp_path, monkeypatch):
+    """An archive name is not a member, and permission covers only listed extras."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    stamp = json.loads((folder / _STAMP_FILENAME).read_text())
+    stamp.update(extract='zip', members=['data.dat'], files={'a.zip': 'sha256:' + 'a' * 64})
+    (folder / _STAMP_FILENAME).write_text(json.dumps(stamp))
+    (folder / 'a.zip').write_bytes(b'private')
+    plan = plan_prune(data_root=root)
+    assert 'a.zip' in plan.summary() and 'data.dat' not in plan.summary()
+    (folder / 'late').write_bytes(b'new')
+    result = apply_prune(plan, data_root=root, include_unknown_files=True)
+    assert not result.ok and 'late' in result.summary()
+    assert (folder / 'late').read_bytes() == b'new'
+    assert prune_versions(data_root=root, delete=True, include_unknown_files=True).ok
+    assert not folder.exists()
+
+
+def test_prune_rechecks_files_before_move(tmp_path, monkeypatch):
+    """A new file after classification stops even an approved removal."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    candidate = plan_prune(data_root=root).superseded[0]
+    (folder / 'late').write_bytes(b'new')
+    result = _remove_one(candidate, root, set())
+    assert result.state == REFUSED
+    assert (folder / 'late').read_bytes() == b'new'
 
 
 def test_a_dry_run_classifies_every_version_and_deletes_nothing(tmp_path, monkeypatch):
