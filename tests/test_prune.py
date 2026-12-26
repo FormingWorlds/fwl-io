@@ -3357,4 +3357,8 @@ def test_prune_matches_normalised_names_only_for_one_entry(tmp_path, monkeypatch
         os.link(folder / disk, folder / listed)
     (candidate,) = plan_prune(data_root=root).superseded
     assert candidate.unknown_files == (() if same else (disk,))
+    if same:
+        os.link(folder / disk, folder / 'copy.dat')
+        (candidate,) = plan_prune(data_root=root).superseded
+        assert set(candidate.unknown_files) == {disk, 'copy.dat'}
     assert (folder / disk).read_bytes() == _SUPERSEDED_BYTES

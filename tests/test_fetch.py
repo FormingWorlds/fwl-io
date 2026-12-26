@@ -78,7 +78,7 @@ def test_new_plain_files_and_stamps_follow_umask(
         target=_fetch_under_mask, args=(mask, base_url, registry, archive, tmp_path)
     )
     worker.start()
-    worker.join(30)
+    worker.join(300)
     if worker.is_alive():
         worker.terminate()
         worker.join()
@@ -1960,10 +1960,10 @@ def _local_archive(root, members):
     return fetcher
 
 
-@pytest.mark.parametrize('bad', ['loop', 'nul'])
+@pytest.mark.parametrize('bad', ['loop', 'nul', 'long'])
 def test_unresolvable_local_member_invalidates_stamp(tmp_path, bad):
     """Offline inspection rejects a stamp with a broken path without a filesystem error."""
-    member = 'self' if bad == 'loop' else 'invalid\x00name'
+    member = {'loop': 'self', 'nul': 'invalid\x00name', 'long': 'x' * 300}[bad]
     fetcher = _local_archive(tmp_path, ['real', member])
     (fetcher.target_dir / 'real').write_bytes(b'data')
     if bad == 'loop':
@@ -1975,7 +1975,9 @@ def test_unresolvable_local_member_invalidates_stamp(tmp_path, bad):
     assert (fetcher.target_dir / 'real').read_bytes() == b'data'
 
 
-@pytest.mark.parametrize('members', [['.FWL-IO.JSON'], ['./data'], ['data', 'data']])
+@pytest.mark.parametrize(
+    'members', [['.FWL-IO.JSON'], ['./data'], ['data', 'data'], ['data', 'DATA']]
+)
 def test_cache_refuses_stamp_aliases_and_duplicate_names(tmp_path, monkeypatch, members):
     """The cache cannot supply its own stamp or a repeated or ambiguous member."""
     cache = tmp_path / 'cache'

@@ -295,6 +295,21 @@ def test_relocate_names_a_regular_file_that_blocks_a_directory(tmp_path, monkeyp
     assert (root / LEGACY / 'grid').read_bytes() == b'keep'
 
 
+def test_relocate_does_not_look_behind_a_linked_folder(tmp_path, monkeypatch):
+    """A folder missing behind a link is not reported as unreadable."""
+    _install_manifest(monkeypatch, tmp_path, contents={'grid/low/data': b'data'})
+    root = tmp_path / 'data'
+    (root / TARGET / 'grid/low').mkdir(parents=True)
+    (root / TARGET / 'grid/low/data').write_bytes(b'data')
+    (root / LEGACY).mkdir(parents=True)
+    (root / 'empty').mkdir()
+    (root / LEGACY / 'grid').symlink_to(root / 'empty', target_is_directory=True)
+    (entry,) = plan_relocations(data_root=root).entries
+    assert entry.state == UNRESOLVABLE
+    assert 'parent is a symlink or not a directory: grid/low/data' in entry.detail
+    assert 'unreadable' not in entry.detail
+
+
 def test_relocate_matches_unicode_only_when_the_names_refer_to_one_file(tmp_path, monkeypatch):
     """The filesystem decides whether two spellings name the same file."""
     name = 'café.txt'
