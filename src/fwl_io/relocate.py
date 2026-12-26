@@ -127,12 +127,7 @@ class RelocationReport:
 
     @property
     def redundant(self) -> tuple[Relocation, ...]:
-        """Datasets whose old copy is still on disk beside the current one.
-
-        Nothing here removes it, so it is worth counting: this is the disk the
-        user can reclaim by hand, and it is the whole reason to run the
-        command against a tree where every dataset has already been refetched.
-        """
+        """Complete old copies with matching checksums and no extra files."""
         return tuple(e for e in self.entries if e.state == ALREADY_CURRENT and e.legacy_present)
 
     @property
@@ -269,31 +264,36 @@ def _agree(names: list[str] | set[str], one: str, many: str) -> str:
     return one if len(names) == 1 else many
 
 
-def _legacy_differences(directory: Path, registry: dict[str, str], root: Path) -> tuple[str, str]:
-    """Compare the old files with the registry of a complete target."""
+def _compare_legacy(directory: Path, registry: dict[str, str], root: Path) -> tuple[str, str]:
+    """Return the state and differences for an old folder beside a complete target."""
     intact, other, linked = _held(directory, registry, root)
-    if linked:
-        return UNRESOLVABLE, f'{_list(linked)} behind a symlinked directory'
-    missing = registry.keys() - intact - other
+    missing = registry.keys() - intact - other - linked
+    links = {name for name in other if (directory / name).is_symlink()}
     extra = set()
-    pending = [directory]
+    pending = [directory] if _way(root, directory) == _PLAIN else []
     while pending:
         for path in pending.pop().iterdir():
             if stat.S_ISDIR(path.lstat().st_mode):
                 pending.append(path)
-            else:
-                name = path.relative_to(directory).as_posix()
-                if name not in registry:
-                    extra.add(name)
-    differences = []
+                continue
+            name = path.relative_to(directory).as_posix()
+            if name not in registry:
+                extra.add(name)
+
+    groups = (
+        ('behind a symlinked directory', linked),
+        ('symlink', links),
+        ('files differ', other - links),
+        ('missing', missing),
+        ('extra', extra),
+    )
+    detail = ', '.join(f'{label}: {_list(names)}' for label, names in groups if names)
+    if linked or links:
+        return UNRESOLVABLE, detail
     if other:
-        differences.append(f'files differ: {_list(other)}')
-    if missing:
-        differences.append(f'missing: {_list(missing)}')
-    if extra:
-        differences.append(f'extra: {_list(extra)}')
-    if differences:
-        return MISMATCH, ', '.join(differences)
+        return MISMATCH, detail
+    if missing or extra:
+        return ABSENT, f'nothing to move, {detail}'
     return ALREADY_CURRENT, 'redundant copy'
 
 
@@ -332,7 +332,7 @@ def _classify(
     if intact and len(intact) == len(registry):
         detail = f'already at {target_dir}'
         if legacy_present:
-            state, comparison = _legacy_differences(legacy_dir, registry, root)
+            state, comparison = _compare_legacy(legacy_dir, registry, root)
             return state, f'{detail}; {legacy_dir}: {comparison}; left alone', ()
         return ALREADY_CURRENT, detail, ()
     if not legacy_present:

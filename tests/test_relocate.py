@@ -159,6 +159,27 @@ def test_a_present_file_that_mismatches_still_blocks_a_partial_move(tmp_path, mo
     assert not (root / TARGET).exists()
 
 
+@pytest.mark.parametrize('overlap', [True, False])
+def test_repeat_move_with_an_intact_subset_or_unrelated_files(tmp_path, monkeypatch, overlap):
+    """Files left on purpose cannot make the second run fail."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    _populate(root / LEGACY)
+    if overlap:
+        _populate(root / TARGET, names=['notes.txt'])
+    else:
+        (root / LEGACY / 'README').write_bytes(b'keep')
+
+    assert relocate_all(data_root=root).moved
+    report = relocate_all(data_root=root)
+    assert report.ok and not report.moved
+    assert not report.redundant
+    assert 'BHAC15_tracks.dat' in report.entries[0].detail
+    if not overlap:
+        assert 'README' in report.entries[0].detail
+        assert (root / LEGACY / 'README').read_bytes() == b'keep'
+
+
 def test_old_curves_exchanged_beside_complete_target(tmp_path, monkeypatch, capsys):
     """The CLI must name both curves even when the new copy is complete."""
     from fwl_io.cli import main
@@ -208,6 +229,11 @@ def test_nonidentical_legacy_tree_beside_complete_target(tmp_path, monkeypatch, 
     report = relocate_all(data_root=root)
     assert report.redundant == ()
     assert path.relative_to(root / LEGACY).as_posix() in report.entries[0].detail
+    if case == 'file_link':
+        assert report.entries[0].state == UNRESOLVABLE
+        assert 'symlink' in report.entries[0].detail
+    else:
+        assert report.ok
     assert not report.moved
     assert (root / TARGET / 'notes.txt').read_bytes() == CONTENTS['notes.txt']
     if case == 'extra':
