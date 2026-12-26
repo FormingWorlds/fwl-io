@@ -159,6 +159,65 @@ def test_a_present_file_that_mismatches_still_blocks_a_partial_move(tmp_path, mo
     assert not (root / TARGET).exists()
 
 
+def test_old_curves_exchanged_beside_complete_target(tmp_path, monkeypatch, capsys):
+    """The CLI must name both curves even when the new copy is complete."""
+    from fwl_io.cli import main
+
+    curves = {'liquidus.dat': b'2000\n', 'solidus.dat': b'1500\n'}
+    _install_manifest(monkeypatch, tmp_path, contents=curves)
+    root = tmp_path / 'data'
+    for folder in (LEGACY, TARGET):
+        (root / folder).mkdir(parents=True)
+    for name, old in zip(curves, reversed(curves), strict=True):
+        (root / TARGET / name).write_bytes(curves[name])
+        (root / LEGACY / name).write_bytes(curves[old])
+
+    report = plan_relocations(data_root=root)
+    assert report.redundant == ()
+    assert [entry.state for entry in report.entries] == [MISMATCH]
+    assert main(['relocate', '--data-root', str(root)]) == 1
+    text = capsys.readouterr().out
+    assert 'differ' in text and 'redundant' not in text
+    for name, old in zip(curves, reversed(curves), strict=True):
+        assert name in text
+        assert (root / TARGET / name).read_bytes() == curves[name]
+        assert (root / LEGACY / name).read_bytes() == curves[old]
+
+
+@pytest.mark.parametrize('case', ['missing', 'extra', 'file_link', 'directory_link'])
+def test_nonidentical_legacy_tree_beside_complete_target(tmp_path, monkeypatch, case):
+    """A partial tree or another dataset in a shared folder precludes redundancy."""
+    _install_manifest(monkeypatch, tmp_path)
+    root = tmp_path / 'data'
+    _populate(root / TARGET)
+    _populate(root / LEGACY)
+    path = root / LEGACY / 'notes.txt'
+    if case == 'missing':
+        path.unlink()
+    elif case == 'extra':
+        path = root / LEGACY / 'other' / 'measurements.txt'
+        path.parent.mkdir()
+        path.write_bytes(b'keep')
+    elif case == 'file_link':
+        path.unlink()
+        path.symlink_to(root / TARGET / 'notes.txt')
+    else:
+        path = root / LEGACY / 'other'
+        path.symlink_to(root / TARGET, target_is_directory=True)
+
+    report = relocate_all(data_root=root)
+    assert report.redundant == ()
+    assert path.relative_to(root / LEGACY).as_posix() in report.entries[0].detail
+    assert not report.moved
+    assert (root / TARGET / 'notes.txt').read_bytes() == CONTENTS['notes.txt']
+    if case == 'extra':
+        assert path.read_bytes() == b'keep'
+    elif case == 'missing':
+        assert not path.exists()
+    else:
+        assert path.is_symlink()
+
+
 def test_a_tree_already_at_its_current_location_is_left_alone(tmp_path, monkeypatch):
     """A dataset that has already moved is not a fault, and the old copy survives.
 
