@@ -307,6 +307,10 @@ def test_relocate_matches_unicode_only_when_the_names_refer_to_one_file(tmp_path
     report = plan_relocations(data_root=root)
     if (root / LEGACY / name).exists():
         assert report.redundant == report.entries and len(report.redundant) == 1
+        os.link(root / LEGACY / disk, root / LEGACY / '000other')
+        updated = plan_relocations(data_root=root)
+        assert not updated.redundant
+        assert updated.entries[0].detail.endswith('extra: 000other; left alone')
     else:
         assert not report.redundant
         assert f'extra: {disk}' in report.entries[0].detail
@@ -348,6 +352,20 @@ def test_relocate_skips_a_linked_parent_of_the_old_folder(tmp_path, monkeypatch)
     assert report.entries[0].state == UNRESOLVABLE
     assert 'secret-sentinel.txt' not in report.summary()
     assert 'parent' in report.entries[0].detail
+
+
+def test_legacy_comparison_never_walks_a_link(tmp_path):
+    """Refuse a linked folder even when the link appears after the initial check."""
+    from fwl_io.relocate import _compare_legacy
+
+    folder = tmp_path / 'old'
+    elsewhere = tmp_path / 'elsewhere'
+    _populate(elsewhere)
+    (elsewhere / 'secret-sentinel.txt').touch()
+    folder.symlink_to(elsewhere, target_is_directory=True)
+    state, detail = _compare_legacy(folder, _digests(), tmp_path)
+    assert state == UNRESOLVABLE
+    assert 'secret-sentinel.txt' not in detail
 
 
 def test_relocate_keeps_checksum_differences_when_a_subfolder_is_unreadable(tmp_path, monkeypatch):
