@@ -59,6 +59,7 @@ def _fetch_under_mask(mask, base_url, registry, archive, root):
     os.umask(mask)
     _fetcher(base_url, registry, root / 'web', zenodo=ZENODO).fetch_all()
     _archive_fetcher(base_url, archive, root / 'archive', 'zip').fetch_all()
+    (root / 'web' / VERSIONED / 'beta.dat').chmod(0o640)
     os.environ['FWL_DATA_CACHE'] = str(root / 'web')
     _fetcher(base_url, registry, root / 'offline', zenodo=ZENODO).fetch_all(offline=True)
 
@@ -87,6 +88,8 @@ def test_new_plain_files_and_stamps_follow_umask(
         assert data.read_bytes() == b'0.1 0.2 0.3\n'
         files.append(data)
         assert not any((tmp_path / source / '.fwl-io-staging').iterdir())
+    assert stat.S_IMODE((tmp_path / 'web' / VERSIONED / 'beta.dat').stat().st_mode) == 0o640
+    files.append(tmp_path / 'offline' / VERSIONED / 'beta.dat')
     assert [stat.S_IMODE(path.stat().st_mode) for path in files] == [expected] * len(files)
 
 
