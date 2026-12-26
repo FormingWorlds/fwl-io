@@ -1,21 +1,10 @@
 # fwl-io
 
-fwl-io is the shared data-download package of the [PROTEUS framework](https://proteus-framework.org/). It gives every model in the ecosystem one mechanism to declare, verify, and fetch the reference data they depend on: spectral files, equation-of-state lookup tables, stellar evolution tracks, and similar datasets hosted on Zenodo with Dataverse mirrors.
+fwl-io downloads reference data for [PROTEUS](https://proteus-framework.org/) models. The data root, `FWL_DATA`, is the folder that holds the files. Each version of a dataset has its own folder, so models that need different versions can share a data root.
 
-!!! note "Status"
+A manifest names the Zenodo record for each dataset. The registry lists file names and checksums. fwl-io checks downloads from Zenodo and Dataverse against the same registry. A group can also supply a read-only cache for machines without internet access.
 
-    fwl-io is at version 0, released for inspection and feedback by the collaboration. The API is not yet frozen; suggestions are welcome as [GitHub issues](https://github.com/FormingWorlds/fwl-io/issues).
-
-## Why fwl-io exists
-
-Until now, each model (PROTEUS, MORS, JANUS, Aragog, Zalmoxis, SPIDER) carried its own download code with independently hardcoded record ids, differing retry behavior, and no shared verification. Two machines could silently hold different versions of the same dataset. fwl-io replaces that with:
-
-- **Manifests**: datasets declared in TOML with their location below `FWL_DATA`, a pinned Zenodo version DOI, an optional Dataverse mirror, and the models that require them.
-- **Committed registries**: file names and checksums generated from the Zenodo API by `fwl-io sync`, pinned in version control, reviewed like code.
-- **Verified, mirrored, atomic fetching**: every file checked against its registry hash, tried against Zenodo first and the mirror second, and moved into place atomically.
-- **Offline-first operation**: full support for cluster compute nodes without internet access, including a read-only group cache consulted before any download.
-
-The motivation and discussion history live in [PROTEUS issue #605](https://github.com/FormingWorlds/PROTEUS/issues/605) and [discussion #592](https://github.com/orgs/FormingWorlds/discussions/592).
+Package releases use calendar versions (`YY.MM.DD`). Send feedback through [GitHub issues](https://github.com/FormingWorlds/fwl-io/issues).
 
 ## Get started
 
@@ -44,4 +33,9 @@ The motivation and discussion history live in [PROTEUS issue #605](https://githu
 
 </div>
 
-Adding a new dataset instead? See [Add a dataset](How-to/add_dataset.md), or follow the tutorial [Add a dataset, step by step](Tutorials/add_dataset_walkthrough.md). A dataset of yours has a new Zenodo version? See [Update a dataset or its mirror](How-to/update_dataset.md). Running on a cluster? See [Run on clusters](How-to/clusters.md).
+## Work with data
+
+- [Add a dataset](How-to/add_dataset.md)
+- [Follow the tutorial](Tutorials/add_dataset_walkthrough.md)
+- [Update a dataset or its mirror](How-to/update_dataset.md)
+- [Run on clusters](How-to/clusters.md)

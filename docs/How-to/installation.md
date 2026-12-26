@@ -2,13 +2,15 @@
 
 ## Regular install
 
+Use Python 3.11 or newer in a virtual environment.
+
 ```bash
 pip install fwl-io
 ```
 
-The distribution and the command are named `fwl-io`; the Python import is `fwl_io`, since Python does not allow hyphens in module names.
+The command is `fwl-io`. The Python package is `fwl_io`. The installation includes pooch, requests and filelock. To display download progress, install `pip install "fwl-io[progress]"`, which adds tqdm.
 
-Requires Python 3.11 or newer. The runtime dependencies are [pooch](https://www.fatiando.org/pooch/) and [requests](https://requests.readthedocs.io/).
+[Set the data root and fetch a dataset](../getting_started.md#configure-the-data-root).
 
 ## Development install
 
@@ -18,20 +20,18 @@ cd fwl-io
 pip install -e ".[develop]"
 ```
 
-Run the checks:
-
 ```bash
-pytest -m "unit or smoke"       # fast tier, no network
-pytest                          # full suite; uses a local test server only
-ruff check src tests && ruff format --check src tests
+pytest -m "not slow"
+ruff check src tests
+ruff format --check src tests
+python tools/agents/check_agents_md.py
 ```
 
-The test suite never contacts external services; download logic is exercised against a local HTTP server.
+The pull request suite excludes `slow`. It uses a local HTTP server for downloads. Plain `pytest` also runs the live Zenodo checks and needs internet access.
 
 ## Documentation build
 
 ```bash
 pip install -e ".[docs]"
-zensical serve        # local preview
 zensical build --clean
 ```

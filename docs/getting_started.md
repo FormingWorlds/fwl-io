@@ -2,47 +2,51 @@
 
 ## Install
 
+Use Python 3.11 or newer in a virtual environment.
+
 ```bash
 pip install fwl-io
 ```
 
-The distribution and the command are named `fwl-io`; the Python import is `fwl_io`, since Python does not allow hyphens in module names.
-
-fwl-io requires Python 3.11 or newer. For development installs see [Installation](How-to/installation.md).
+The command is `fwl-io`. The Python package is `fwl_io`. See [Installation](How-to/installation.md) for a development environment.
 
 ## Configure the data root
 
-fwl-io writes into the shared FWL data tree, whose root is resolved from the `FWL_DATA` environment variable:
+A dataset is a group of files from a particular Zenodo record. Its key is the dotted name in a manifest, the list of datasets a package supplies.
+
+The data root is the writable folder where fwl-io stores reference files for PROTEUS models. Set it in the shell that runs the model. The following example uses the melting curves in the shared manifest, so it needs no model package.
 
 ```bash
-export FWL_DATA=~/fwl_data
+export FWL_DATA="$HOME/fwl_data"
+fwl-io list
+fwl-io fetch --key interior.melting_curves.monteux_plus_600
+fwl-io path interior.melting_curves.monteux_plus_600
 ```
 
-There is no silent default location: if `FWL_DATA` is unset and no explicit path is passed, fwl-io raises an error. This mirrors how the rest of the ecosystem treats the variable and prevents data from quietly landing in the wrong place on shared machines.
-
-## Fetch data
-
-From Python:
+The last command prints the version folder. In Python, use the same key to obtain the individual paths.
 
 ```python
-from fwl_io import create_fetcher, fetch_for
+from fwl_io.manifest import fetcher_for_key
 
-eos = create_fetcher(
-    subdir='interior/eos/mgsio3_demo',
-    zenodo='10.5281/zenodo.1234567',
-    registry='interior.eos.mgsio3_demo.registry.txt',
-)
-path = eos.fetch('density.dat')      # verified, cached, atomic
-paths = fetch_for('mors')            # everything a model requires
+curves = fetcher_for_key('interior.melting_curves.monteux_plus_600')
+paths = curves.fetch_all()
+for path in paths:
+    print(path)
+records = curves.provenance()
 ```
 
-From the command line:
+Each entry in `records` is a dictionary with the file name, source and checksum.
 
-```bash
-fwl-io list          # datasets from all installed manifests
-fwl-io fetch mors    # fetch everything MORS requires
-```
+## Choose another folder
+
+For a single fetch, pass `data_root` to `fetcher_for_key` or use `--data-root` with `fwl-io fetch`. An explicit path takes precedence over `FWL_DATA`. A fetch needs one of these settings.
 
 ## Offline machines
 
-Set `FWL_IO_OFFLINE=1` to forbid all network access: files resolve from the local tree, a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download, a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`, and a command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects. On clusters, point `FWL_DATA_CACHE` at a read-only, pre-populated group share and fwl-io copies from it instead of downloading. See [Run on clusters](How-to/clusters.md).
+Set `FWL_IO_OFFLINE=1` to use local data. An explicit `offline` argument to a fetch takes precedence. Set `FWL_DATA_CACHE` separately to let the fetcher look for files in a read-only group copy before it tries a download.
+
+- A file fetch raises `OfflineDataError` if it cannot supply a required file or archive tree offline.
+- `fetch_for` collects failures across the model's datasets and raises `RuntimeError`. The command exits with status 1 on failure.
+- Operations that require a connection, such as registry synchronisation, raise `OfflineModeError` in offline mode.
+
+See [Run on clusters](How-to/clusters.md).
