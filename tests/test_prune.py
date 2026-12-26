@@ -226,6 +226,34 @@ def test_prune_compares_archive_members_and_rechecks_after_confirmation(tmp_path
     assert not folder.exists()
 
 
+def test_prune_names_a_new_file_after_the_plan(tmp_path, monkeypatch):
+    """The refusal must identify the file that the user did not see."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+    plan = plan_prune(data_root=root)
+    (folder / 'new.csv').write_bytes(b'keep')
+    report = apply_prune(plan, data_root=root)
+    assert not report.ok and 'new.csv' in report.summary()
+    assert (folder / 'new.csv').read_bytes() == b'keep'
+
+
+def test_prune_rechecks_files_after_the_lock_scan(tmp_path, monkeypatch):
+    """The check immediately before the move covers changes during the lock scan."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    folder = _make_tree(root)['superseded']
+
+    def add_file(*args, **kwargs):
+        """Create a file between the plan and the move."""
+        (folder / 'new.csv').write_bytes(b'keep')
+
+    monkeypatch.setattr('fwl_io.prune._lock_problem', add_file)
+    result = prune_versions(data_root=root, delete=True, include_unknown_files=True)
+    assert not result.ok and 'new.csv' in result.summary()
+    assert (folder / 'new.csv').read_bytes() == b'keep'
+
+
 def test_prune_rechecks_files_before_move(tmp_path, monkeypatch):
     """A new file after classification stops even an approved removal."""
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
@@ -1939,7 +1967,7 @@ def test_a_symlink_chain_through_a_candidate_protects_it(tmp_path, monkeypatch):
     (dirs['superseded'] / 'hop.dat').symlink_to(target)
     (dirs['referenced'] / 'link.dat').symlink_to(dirs['superseded'] / 'hop.dat')
 
-    report = prune_versions(data_root=root, delete=True)
+    report = prune_versions(data_root=root, delete=True, include_unknown_files=True)
 
     [refused] = report.problems
     assert (refused.state, refused.detail) == (
@@ -1960,7 +1988,7 @@ def test_a_link_through_a_symlinked_dir_inside_a_candidate_protects_it(tmp_path,
     (dirs['superseded'] / 'd').symlink_to(outside_dir, target_is_directory=True)
     (dirs['referenced'] / 'link.dat').symlink_to(dirs['superseded'] / 'd' / 'file.dat')
 
-    report = prune_versions(data_root=root, delete=True)
+    report = prune_versions(data_root=root, delete=True, include_unknown_files=True)
 
     [refused] = report.problems
     assert refused.detail == 'a referenced file symlinks into this directory; not removed'
