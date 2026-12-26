@@ -1993,6 +1993,25 @@ def test_cache_refuses_stamp_aliases_and_duplicate_names(tmp_path, monkeypatch, 
     assert not target.target_dir.exists()
 
 
+def test_cache_refuses_a_repeated_member_before_the_copy(tmp_path, monkeypatch):
+    """A stamp that lists one member twice is refused before any file is copied."""
+    cache = tmp_path / 'cache'
+    source = _local_archive(cache, ['data', 'data'])
+    (source.target_dir / 'data').write_bytes(b'data')
+    monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
+    target = _archive_fetcher(
+        'https://example.invalid/', source.registry, tmp_path / 'destination', 'tar'
+    )
+    copies = []
+    copyfile = shutil.copyfile
+    monkeypatch.setattr(
+        shutil, 'copyfile', lambda src, dst: copies.append(src) or copyfile(src, dst)
+    )
+    with pytest.raises(OfflineDataError):
+        target.fetch_all(offline=True)
+    assert not copies and not target.target_dir.exists()
+
+
 @pytest.mark.parametrize('members', [['first', 'last'], ['first']])
 def test_cache_copy_refuses_names_that_the_destination_folds(tmp_path, monkeypatch, members):
     """Two names that are distinct in the cache can be one file at the destination."""
