@@ -2,70 +2,62 @@
 
 ## Manifest schema
 
-A manifest is a TOML file with one table per dataset. A table is recognized as a dataset by the presence of the `zenodo` key. A table without `zenodo` is a grouping level when it contains sub-tables, and is rejected otherwise.
+A manifest lists datasets in TOML. Each dataset table contains a Zenodo version DOI. The dots in the table name separate folders. For example, these curves go in `interior/melting_curves/monteux_plus_600/r25570486` below the data root.
 
 ```toml
-[interior.eos.wolf_bower_2018]
-name = "Wolf & Bower (2018) MgSiO3 equation of state"    # optional display name
-zenodo = "10.5281/zenodo.1234567"                        # required, version DOI
-dataverse = "10.34894/ABCDEF"                            # optional mirror DOI
-required_by = ["aragog", "zalmoxis", "spider"]           # models that need it
-extract = "tar"                                          # optional, unpack a single archive
-files = ["eos.h5", "grid/table.dat"]                     # optional, only these files of the record
+manifest_schema = 1
+
+[interior.melting_curves.monteux_plus_600]
+name = "Melting curves, Monteux+600"
+zenodo = "10.5281/zenodo.25570486"
 ```
 
-The dotted table key is the dataset location below `FWL_DATA`: the table above resolves into `interior/eos/wolf_bower_2018`, and its files land in the version directory `interior/eos/wolf_bower_2018/r1234567`. The key is the only source of that location, so the declared name and the directory on disk cannot drift apart.
+- Use ASCII letters, digits, `_` and `-` for each segment. A segment cannot start with a hyphen. The shared layout below has narrower naming conventions.
+- `name` is an optional non-blank label. The default label is the dotted key.
+- `dataverse` is the optional DOI of a mirror of the same version.
+- `required_by` lists the models that request the dataset by default. You can also fetch a dataset by key.
+- Choose `extract` or `files` only if you need one of the two options below. They cannot appear together.
 
-Validation at load time:
-
-- Every key segment must be letters, digits, `_` or `-`, starting with a letter, digit or `_`. A quoted key carrying a separator, a dot or a `..` component is rejected, so a key can neither escape the data root nor split into an unintended path depth. A directory name containing a dot, a space or a non-ASCII character therefore has no manifest spelling.
-- `zenodo` is required and must have the form `10.5281/zenodo.<record-id>`.
-- `name`, when present, must be text with something in it. It is a human-readable label for the dataset; a dataset without one falls back to its dotted key.
-- `dataverse`, when present, must be a DOI.
-- `required_by`, when present, must be a list of model names.
-- `extract`, when present, must be `"tar"` or `"zip"`.
-- `files`, when present, must be a non-empty list of unique file names, each following the file-name rules of [Registries](#registries). It cannot be combined with `extract`. See [Partial datasets](#partial-datasets).
-- A dataset table must not contain sub-tables, and arrays of tables are rejected; ambiguous structures fail loudly instead of being silently dropped.
-- A dataset table declares only the fields above, and a grouping level declares none: anything else raises `ManifestSchemaError`, naming the field and the manifest schema this fwl-io implements. A model ships its manifest with its own code, so a manifest can be newer than the installed fwl-io; ignoring an unknown field silently would leave the manifest asking for something it never gets, and a `required_by` written one level above its dataset would leave the dataset claiming no model needs it. The message names the action that fits the case: move a dataset field that sits too high, delete a field this fwl-io no longer takes, and for a name it does not know at all, check the spelling or upgrade. Two things are outside the check. A scalar at the manifest root is reserved for a manifest's own settings and is ignored, unless it names a dataset field or `subdir`. And a table is recognised as a dataset by its `zenodo` key, so a misspelt `zenodo` is reported as a table with no pin rather than as an unknown field.
-- A manifest may declare the schema it was written against with a root `manifest_schema = <n>`. It is optional, and a manifest that declares one is held to it: only the schema the installed fwl-io implements is accepted. A higher number means the reader is too old, so the error says to upgrade. A lower one means the manifest was written for a schema that stopped loading when the number rose, so the error names both numbers and points here. Accepting only the implemented number is what sharpens the rest: an unknown field in a manifest that declares its schema is reported as a misspelling alone, with no second reading to weigh. The value must be a whole number of at least 1; `true` is rejected rather than read as 1. A table *named* `manifest_schema` is an ordinary directory level, as with `subdir`, and the key written inside a table is reported as misplaced rather than misspelt.
-- A manifest that fails to load takes its whole provider with it: `discover_manifests` skips that package and logs a warning, so its other datasets disappear from the result too. Use `fwl-io list` to see the error.
-- A `subdir` field is rejected on any table, dataset or grouping level, and at the manifest root: the location comes from the key. A table *named* `subdir` is an ordinary directory level.
-- Within one manifest, two keys that differ only in case are rejected: they would share one directory and one registry file on a case-insensitive filesystem. Across installed providers the same collision is caught at discovery: when two providers declare keys that resolve to one directory below the data root, or when one `fwl_io.manifests` entry-point name is registered more than once, discovery removes every provider involved, because fetching either dataset would overwrite the other's and there is no safe resolution. A provider in neither kind of collision stays loaded; one whose entry-point name is repeated is removed even when its locations are unique. The reason appears per removed provider in `fwl-io list` (on stderr, with exit status 1), in `check_for(...).manifest_errors`, and in the `fetch_for` failure of a model that needs a dataset from a removed provider; a model that needs none is unaffected. Pin or uninstall all but one of the colliding packages to recover.
+A group contains other tables. A dataset cannot contain tables. Arrays of tables are invalid. Do not set `subdir` in a manifest. The key already specifies the path. A table named `subdir` can still serve as a folder.
 
 ### Schema versions
 
-| Schema | From | What it means |
-|---|---|---|
-| 1 | 26.7.22 | A dataset's location is derived from its dotted table key; `subdir` is not a field. |
+The optional root field `manifest_schema` identifies the format of the manifest. Put it before the first table. The reader accepts the integer `1`. A Boolean, a number below 1 or a different schema fails validation. A newer schema needs a reader that supports it.
 
-An error raised while reading a manifest names the schema the running code implements, so a mismatch between a manifest and an installed fwl-io can be placed against this table.
-
-A manifest that declares `manifest_schema` is checked against it directly, and only the implemented number is accepted. Incrementing the schema is therefore a breaking change for any manifest that declares the old one, which is the intent: the number rises precisely when manifests written for the previous one stop loading, so they should fail at the increment with a message naming both numbers rather than part way through a load with a message about some individual field. A manifest that declares nothing is read on a best-effort basis, as before.
+An unknown field in a dataset or a misplaced field such as `required_by` in a group raises `ManifestSchemaError`. A table with a misspelt `zenodo` key can instead produce a missing pin error. The reader ignores unrelated scalar settings at the root.
 
 ## Archive datasets
 
-A deposit packaged as a single archive sets `extract = "tar"` or `"zip"`. Its registry lists the one archive file and its checksum; the fetcher downloads and verifies the archive, then extracts the members into the dataset directory and discards the archive, so consumers see the extracted tree rather than a tarball. Extraction is staged and the tree is moved into place atomically, so an interrupted fetch never leaves a half-populated dataset, and any member that escapes the directory (an absolute path or a `..` component) or is not a plain file or directory (a symlink, hardlink, or device node) is rejected before anything is written.
+For a single tar or zip file set `extract = "tar"` or `extract = "zip"`. An archive member is a file or directory inside that archive. The registry records the name and checksum of the archive. The fetcher checks the download, extracts it in a temporary folder and discards the packed file. Paths outside the folder, links and special files are invalid.
+
+The completion stamp, `.fwl-io.json`, lists the extracted files. On reuse, the fetcher checks the stamp and looks for those files. This presence check cannot detect altered bytes in an existing member.
 
 ## Partial datasets
 
-A deposit that holds more than one dataset needs only part of its record. Setting `files = [...]` restricts the dataset to the listed files: `fwl-io sync` writes a registry with only those entries, so a fetch, a check and a mirror handle those files and nothing else. Without `files`, the dataset is the whole record. `fwl-io sync` fails when a listed name is not in the record, and the registry must list exactly the names in `files`, so an edit to one without the other is reported when the manifest is used.
+Use `files` to select a non-empty list of unique names from a larger deposit. The names must exist on Zenodo. The generated registry must match the selection. Manifest operations use that selection. A direct `fwl-io mirror` takes a DOI, so repeat `--file` for each selected name. Without that option the direct command takes the whole deposit.
 
 ## Registries
 
-Each dataset has a registry file next to its manifest, named `<dotted-key>.registry.txt`, one `<name> <hash>` entry per line in the format pooch reads natively. Registries are generated by `fwl-io sync` and committed; they are never edited by hand. File names may contain forward slashes for files nested below the dataset directory, and carry the file-name rules of the deposit itself: dots and mixed case are fine, while an absolute name, a backslash or a `..` component is rejected. The stricter character set applies to dataset keys, which name directories, not to the files inside them.
+Run `fwl-io sync` with the manifest path to generate `<dotted-key>.registry.txt` beside the manifest. Commit both files. Each registry line contains a relative file name and its checksum separated by whitespace. Names can include dots, mixed case and forward slashes for nested files. They cannot contain whitespace, backslashes or a parent path component (`..`). Absolute paths are invalid.
 
 ## Discovery
 
-fwl-io aggregates manifests from every installed package that registers one under the `fwl_io.manifests` entry-point group. The entry point resolves to a zero-argument callable returning the manifest path. `fwl-io list` shows everything installed, flags datasets whose registry file is missing, and reports providers whose manifest failed to load; a broken provider is skipped, not fatal.
+Each provider registers a function in `fwl_io.manifests`. It takes no arguments and returns a manifest path. Use `fwl-io list` to see the loaded datasets and missing registries. If a provider fails to load or conflicts with another, the command reports the error on standard error and exits with status 1.
+
+- A load error excludes the whole provider. `discover_manifests` logs a warning and returns the usable providers. Model checks and fetches report the load error for every model.
+- Each entry point needs a unique name, even if its datasets have distinct locations. Each dataset location also needs a single owner. Keys that differ only in case conflict.
+- A conflict excludes all providers involved. Model checks and fetches report it for the models that depend on those providers. Install a combination of packages that declares each name and location once.
 
 ## Fetch resolution order
 
-For every requested file:
+For a plain file, the fetcher tries the following steps in order.
 
-1. Present under the data root with a matching checksum: done.
-2. Present in the read-only shared cache (`FWL_DATA_CACHE`) with a matching checksum: copied in atomically.
-3. Offline mode active: error naming the file and resolved root.
-4. Otherwise: downloaded via Zenodo, then the Dataverse mirror, verified, placed atomically.
+1. Reuse a local file whose checksum matches.
+2. Check a copy in `FWL_DATA_CACHE` and copy it into the data root if it matches.
+3. In offline mode, raise a missing data error.
+4. Otherwise, try Zenodo and then the configured mirror. Check the download before placing it in the tree.
+
+For extracted trees, see [Archive datasets](#archive-datasets).
 
 ## Provenance
 
@@ -73,9 +65,7 @@ For every requested file:
 
 ## The FWL_DATA layout
 
-This section is the target layout specification: new datasets and migrating models use it; existing trees keep their legacy directory names until their consumers migrate, so both forms coexist during the transition. A flat copy left by a pre-versioning fetch is re-fetched rather than adopted; `fwl-io relocate` moves such a tree into its current location instead, once its files have been checked against the registry.
-
-The target tree is organized by physical domain, mirroring the package structure of the PROTEUS source tree (`src/proteus/`), with one deliberate exception: the two interior packages (`interior_struct`, `interior_energetics`) share a single `interior/` data domain, because the equation-of-state tables serve both. The `interior_struct/` and `observe/mass_radius/` entries are the locations of the PROTEUS copies of two shared interior datasets; new consumers use the `interior/` ones.
+Each physical domain has a folder. Both interior modules use `interior/` for the shared tables. Fetching uses a version folder and ignores a flat copy outside that folder. The relocation command can move verified files from the paths in its layout table when an installed manifest declares the matching key.
 
 Naming rules for dataset directories: all lowercase snake_case; for datasets identified by a publication, author tag first and year second, then any descriptor (`baraffe_2015`, `zeng_2019`, `dk09_1tpa_elec_free`); datasets without a citation use their plain source or product name (`solar`, `phoenix`, `muscles`).
 
@@ -109,22 +99,22 @@ FWL_DATA/
 
 The tree holds **immutable fetched reference data only**: anything generated at runtime (derived tables, interpolation caches, solver caches) belongs in run output or cache directories, never below `FWL_DATA`. This keeps a shared read-only cache trustworthy as a whole.
 
-Models adopt this layout when they migrate to fwl-io; legacy directories from the previous layout remain readable by unmigrated code and age out when their last consumer migrates. `fwl-io relocate` cleans a local tree up straight away instead, moving each dataset whose files check out against its registry. It acts on the datasets listed in the package's `legacy_layout.toml`; a tree holding a family that is not listed there is left alone. The mapping from the legacy locations:
+## Paths recognised by relocation
 
-| Legacy location (live today) | Target location |
+| Legacy location | Target location |
 |---|---|
 | `spectral_files/<Set>/<bands>` | `atmos_clim/spectral_files/<set>/<bands>/r<recid>` |
 | `surface_albedos/Hammond24` | `atmos_clim/surface_albedos/hammond_2024/r<recid>` |
 | `EOS_material_properties/EOS_Seager2007` | `interior_struct/eos/seager_2007/r<recid>` |
 | `interior_lookup_tables/1TPa-dK09-elec-free/<set>` | `interior/eos/dk09_1tpa_elec_free/<set>/r<recid>` |
-| `interior_lookup_tables/Melting_curves` | `interior/melting_curves/<dataset>/r<recid>` |
+| `interior_lookup_tables/Melting_curves/{Monteux+600,Monteux-600,Wolf_Bower+2018}` | `interior/melting_curves/{monteux_plus_600,monteux_minus_600,wolf_bower_2018}/r<recid>` |
 | `zalmoxis_eos/EOS_PALEOS_*` | `interior/eos/paleos_*/r<recid>` |
 | `zalmoxis_eos/EOS_{WolfBower2018_1TPa,RTPress_melt_100TPa,Chabrier2021_HHe}` | `interior/eos/{wolf_bower_2018_1tpa,rtpress_melt_100tpa,chabrier_2021_hhe}/r<recid>` |
-| `stellar_evolution_tracks/{Spada,Baraffe}` | `star/tracks/{spada_2013,baraffe_2015}/r<recid>` |
+| `stellar_evolution_tracks/Baraffe` | `star/tracks/baraffe_2015/r<recid>` |
 | `stellar_spectra/{solar,PHOENIX,MUSCLES,Named}` | `star/spectra/{solar,phoenix,muscles,named}/r<recid>` |
 | `mass_radius/Zeng2019` | `observe/mass_radius/zeng_2019/r<recid>` |
 | `planet_reference/Exoplanets` | `observe/exoplanet_reference/r<recid>` |
 
-The Seager 2007 EOS and the Zeng 2019 mass-radius relations are shared datasets at `interior/eos/seager_2007` and `interior/mass_radius/zeng_2019`, which Zalmoxis reads, and PROTEUS from the release with its shared-key change. `fwl-io relocate` moves the legacy `EOS_Seager2007` and `Zeng2019` folders only to `interior_struct/eos/seager_2007` and `observe/mass_radius/zeng_2019`, and only while a PROTEUS release that declares those locations is installed; otherwise both records (0.2 MB together) are fetched again.
+The shared manifest lists PROTEUS and Zalmoxis as consumers of `interior.eos.seager_2007` and `interior.mass_radius.zeng_2019`. The table maps the corresponding old folders to different keys under `interior_struct` and `observe`. Relocation considers those keys only when a provider declares them. Fetch the shared keys for the shared copies.
 
 The Chabrier archive unpacks with its own top-level directory, so its files sit one level below the version directory, in `interior/eos/chabrier_2021_hhe/r<recid>/EOS_Chabrier2021_HHe/`. The archive also holds macOS `._*` metadata files and a `.DS_Store`, which are extracted with it. `fwl-io relocate` reports the Chabrier dataset as unresolvable, since it is an archive dataset.
