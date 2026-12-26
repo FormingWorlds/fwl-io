@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 import json
@@ -11,7 +12,7 @@ import tarfile
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pooch
 import pytest
@@ -59,6 +60,8 @@ def _fetch_under_mask(mask, base_url, registry, archive, root):
     os.umask(mask)
     _fetcher(base_url, registry, root / 'web', zenodo=ZENODO).fetch_all()
     _archive_fetcher(base_url, archive, root / 'archive', 'zip').fetch_all()
+    with patch('os.chmod', side_effect=PermissionError(errno.EPERM, 'unavailable')):
+        _fetcher(base_url, registry, root / 'fallback', zenodo=ZENODO).fetch_all()
     (root / 'web' / VERSIONED / 'beta.dat').chmod(0o640)
     os.environ['FWL_DATA_CACHE'] = str(root / 'web')
     _fetcher(base_url, registry, root / 'offline', zenodo=ZENODO).fetch_all(offline=True)
@@ -83,7 +86,7 @@ def test_new_plain_files_and_stamps_follow_umask(
     files = [
         tmp_path / source / VERSIONED / '.fwl-io.json' for source in ('web', 'offline', 'archive')
     ]
-    for source in ('web', 'offline'):
+    for source in ('web', 'offline', 'fallback'):
         data = tmp_path / source / VERSIONED / 'alpha.dat'
         assert data.read_bytes() == b'0.1 0.2 0.3\n'
         files.append(data)
@@ -107,8 +110,8 @@ def test_repeat_fetch_preserves_private_modes(sample_files, tmp_path):
         assert path.read_bytes() == contents[path]
 
 
-def test_stamp_staging_cannot_create_a_nested_stamp(sample_files, tmp_path, monkeypatch):
-    """Prune must never see a nested stamp if a writer stops before replacement."""
+def test_stamp_stays_outside_the_dataset_until_publication(sample_files, tmp_path, monkeypatch):
+    """An interrupted stamp write must leave no temporary file among the data."""
     base_url, registry = sample_files
     fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
     stamp = tmp_path / VERSIONED / '.fwl-io.json'
@@ -116,16 +119,31 @@ def test_stamp_staging_cannot_create_a_nested_stamp(sample_files, tmp_path, monk
     staged = []
 
     def interrupt(source, target):
-        """Inspect the directory at the last instant before stamp publication."""
+        """Inspect the temporary file just before publication."""
         if Path(target) == stamp:
-            staged.extend(stamp.parent.rglob(stamp.name))
+            staged.append(Path(source))
+            assert json.loads(staged[0].read_text())['record_id'] == RECID
             raise OSError('stamp unavailable')
         return replace(source, target)
 
     monkeypatch.setattr(os, 'replace', interrupt)
     paths = fetcher.fetch_all()
-    assert not staged
+    assert len(staged) == 1 and staged[0].is_relative_to(tmp_path / '.fwl-io-staging')
     assert set(stamp.parent.iterdir()) == set(paths)
+    assert not staged[0].exists()
+
+
+def test_stamp_cleanup_cannot_hide_interrupt(sample_files, tmp_path, monkeypatch):
+    """A cleanup error must not suppress a cancellation of the fetch."""
+    base_url, registry = sample_files
+    fetcher = _fetcher(base_url, registry, tmp_path, zenodo=ZENODO)
+    fetcher.fetch_all()
+    stamp = fetcher.target_dir / '.fwl-io.json'
+    stamp.unlink()
+    monkeypatch.setattr(os, 'replace', Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(Path, 'unlink', Mock(side_effect=PermissionError))
+    with pytest.raises(KeyboardInterrupt):
+        fetcher.fetch_all(offline=True)
     assert not stamp.exists()
 
 
@@ -135,28 +153,32 @@ def test_download_on_a_mount_without_chmod(sample_files, tmp_path, monkeypatch):
     reference = tmp_path / 'normal'
     reference.write_bytes(b'0.1 0.2 0.3\n')
 
-    def deny(*args, **kwargs):
-        """Simulate a filesystem without permission changes."""
-        raise PermissionError('chmod unavailable')
-
-    monkeypatch.setattr(os, 'chmod', deny)
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
     target = _fetcher(base_url, registry, tmp_path).fetch('alpha.dat')
     assert target.read_bytes() == reference.read_bytes()
     assert target.stat().st_mode == reference.stat().st_mode
 
 
-def test_cache_cleanup_failure_after_placement(sample_files, tmp_path, monkeypatch):
+def test_download_propagates_disk_errors(sample_files, tmp_path, monkeypatch):
+    """A disk error during permission changes must stop publication."""
+    base_url, registry = sample_files
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=OSError(errno.EIO, 'disk error')))
+    fetcher = _fetcher(base_url, registry, tmp_path)
+    with pytest.raises(OSError, match='disk error'):
+        fetcher.fetch('alpha.dat')
+    assert not (fetcher.target_dir / 'alpha.dat').exists()
+
+
+@pytest.mark.parametrize('error', [errno.ENOTEMPTY, errno.EPERM])
+def test_cache_cleanup_failure_after_placement(sample_files, tmp_path, monkeypatch, error):
     """An unavailable staging directory cannot invalidate a completed copy."""
     base_url, registry = sample_files
     cache = tmp_path / 'cache'
     source = _fetcher(base_url, registry, cache).fetch('alpha.dat')
     monkeypatch.setenv('FWL_DATA_CACHE', str(cache))
 
-    def busy(*args, **kwargs):
-        """Simulate a directory held open on a network filesystem."""
-        raise OSError(39, 'directory not empty')
-
-    monkeypatch.setattr(os, 'rmdir', busy)
+    monkeypatch.setattr(os, 'rmdir', Mock(side_effect=OSError(error, 'cannot remove')))
+    monkeypatch.setattr(os, 'chmod', Mock(side_effect=PermissionError(errno.EPERM, 'denied')))
     fetcher = _fetcher(base_url, registry, tmp_path / 'data')
     target = fetcher.fetch('alpha.dat', offline=True)
     assert target.read_bytes() == source.read_bytes()
