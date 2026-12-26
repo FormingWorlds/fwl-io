@@ -5,7 +5,7 @@
 | Variable | Meaning |
 |---|---|
 | `FWL_DATA` | Writable data root. There is no default. Use `--data-root` on commands that accept it. Most Python functions take `data_root`. The path helpers take `explicit`. |
-| `FWL_DATA_CACHE` | Optional read-only, pre-populated copy of the tree (for example a group share on a cluster). Consulted before any download, verified by checksum, never written to. Ignored when the directory does not exist. |
+| `FWL_DATA_CACHE` | Optional read-only, pre-populated copy of the tree (for example a group share on a cluster). Before a download, fwl-io checks the checksum of a plain file or the stamp and listed files of an [extracted archive](../Explanations/manifests.md#archive-datasets). Ignored when the directory does not exist. |
 
 ## Offline mode
 

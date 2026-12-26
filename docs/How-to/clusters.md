@@ -30,7 +30,9 @@ Set `FWL_DATA_CACHE` to a pre-populated, read-only copy of the data tree, for ex
 export FWL_DATA_CACHE=/projects/shared/fwl_data
 ```
 
-Before any download, fwl-io looks for the file there, verifies its checksum, and copies it into the job's own `FWL_DATA` atomically. The cache is never written to. Combined with offline mode this serves entire array-job campaigns from one shared tree with zero network access.
+For a plain file, fwl-io checks the cached file against the registry checksum before it copies the file into the job's own `FWL_DATA`. For an extracted archive, it checks the [completion stamp](../Explanations/manifests.md#archive-datasets) and copies the listed files. It cannot detect a change to the contents of an extracted file. Neither operation writes to the cache.
+
+New plain files and completion stamps take the permissions of a new file under the job's file creation mask (`umask`). A repeat fetch leaves the permissions of files and stamps it reuses unchanged.
 
 If the cache directory is absent on a compute node, fwl-io ignores it. Each separate destination needs space for its own copy. Make sure a second account can read the group files and traverse their parent folders before you submit the jobs.
 
