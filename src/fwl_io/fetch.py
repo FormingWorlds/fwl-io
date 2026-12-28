@@ -6,14 +6,12 @@ The fetch order for every file is:
 2. The file exists in the read-only shared cache (``FWL_DATA_CACHE``) with a
    matching checksum and is copied into the data root atomically.
 3. Offline mode is active: raise ``OfflineDataError``.
-4. Try the available mirrors in order, verify the checksum and move the
-   file into place atomically.
+4. Try mirrors in order, verify the checksum and place the file atomically.
 
-Each process starts in declared order (base URLs, Zenodo, DataverseNL).
+A fresh interpreter starts in declared order (base URLs, Zenodo, DataverseNL).
 A verified file of at most 64 KiB that takes at least 5 seconds puts its
 provider behind unmarked providers. Larger downloads have no speed test.
-Timeouts and HTTP 429 or 5xx responses put a provider last. Ties keep the
-declared order. No measurement requires a separate request.
+Timeouts and HTTP 429 or 5xx put a provider last. Ties keep the declared order.
 
 Downloads are performed by pooch, which resolves ``doi:`` URLs for Zenodo
 and Dataverse records natively. Files are never written directly to their
@@ -66,7 +64,6 @@ import os
 import shutil
 import sys
 import tempfile
-import threading
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -119,11 +116,12 @@ _RETRY_BACKOFF_S: tuple[float, ...] = (10.0, 30.0, 60.0)
 # direct-URL paths alike.
 _DOWNLOAD_TIMEOUT_S: tuple[float, float] = (10.0, 60.0)
 
-
 _SLOW_SECONDS = 5.0
 _SMALL_FILE_BYTES = 64 * 1024
 _SLOW = 1
 _UNAVAILABLE = 2
+_rank: dict[str, int] = {}
+_reported: set[tuple[str, str]] = set()
 
 
 def _provider(mirror: str) -> str:
@@ -150,46 +148,12 @@ def _unavailable(exc: Exception) -> bool:
     )
 
 
-class _MirrorOrder:
-    """Share ranks between fetchers without holding a lock during a transfer."""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.rank: dict[str, int] = {}
-        self.reported: set[tuple[str, str]] = set()
-
-    def ordered(self, mirrors: list[str]) -> list[str]:
-        """Take one stable snapshot per round, leaving the declared order intact."""
-        with self.lock:
-            return sorted(mirrors, key=lambda url: self.rank.get(_provider(url), 0))
-
-    def mark(self, provider: str, rank: int) -> None:
-        """Keep the worst observation until the process exits."""
-        with self.lock:
-            self.rank[provider] = max(rank, self.rank.get(provider, 0))
-
-    def report(self, primary: str, used: str) -> None:
-        """Report a successful switch once per provider pair."""
-        with self.lock:
-            rank = self.rank.get(primary)
-            if not rank or primary == used or (primary, used) in self.reported:
-                return
-            self.reported.add((primary, used))
-        reason = 'slow' if rank == _SLOW else 'unavailable'
+def _report_switch(primary: str, used: str) -> None:
+    """Report a successful switch once per provider pair."""
+    if primary in _rank and primary != used and (primary, used) not in _reported:
+        _reported.add((primary, used))
+        reason = 'slow' if _rank[primary] == _SLOW else 'unavailable'
         log.warning('Using %s because %s was %s.', used, primary, reason)
-
-
-_order = _MirrorOrder()
-
-
-def _reset_order() -> None:
-    """Give forked children empty ranks and a fresh lock."""
-    global _order
-    _order = _MirrorOrder()
-
-
-if hasattr(os, 'register_at_fork'):
-    os.register_at_fork(after_in_child=_reset_order)
 
 
 def _fwl_io_version() -> str:
@@ -539,6 +503,7 @@ class Fetcher:
         ``(local_path, mirror)`` on success and raises :class:`DownloadError`
         when no mirror serves the file.
         """
+        providers = {url: _provider(url) for url in self.mirrors}
         errors: list[str] = []
         rounds = (0.0, *_RETRY_BACKOFF_S)
         for round_idx, delay in enumerate(rounds):
@@ -553,22 +518,22 @@ class Fetcher:
                 time.sleep(delay)
             errors = []
             retriable = False
-            for mirror in _order.ordered(self.mirrors):
-                provider = _provider(mirror)
+            for mirror in sorted(self.mirrors, key=lambda url: _rank.get(providers[url], 0)):
+                provider = providers[mirror]
                 start = time.monotonic()
                 try:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
                 except Exception as exc:  # noqa: BLE001 -- classified for retry, tried per mirror
                     if _unavailable(exc):
-                        _order.mark(provider, _UNAVAILABLE)
+                        _rank[provider] = _UNAVAILABLE
                     errors.append(f'{mirror}: {exc}')
                     retriable = retriable or is_transient(exc)
                     log.warning('mirror failed for %s: %s', fname, exc)
                     continue
                 if time.monotonic() - start >= _SLOW_SECONDS:
                     if Path(got).stat().st_size <= _SMALL_FILE_BYTES:
-                        _order.mark(provider, _SLOW)
-                _order.report(_provider(self.mirrors[0]), provider)
+                        _rank.setdefault(provider, _SLOW)
+                _report_switch(providers[self.mirrors[0]], provider)
                 return got, mirror
             if not retriable:
                 break

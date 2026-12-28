@@ -1811,16 +1811,17 @@ def test_mirror_order_single_source_and_archive(mirrors, tmp_path):
     assert mirrors.calls == [PRIMARY] * 3 + [SECONDARY]
 
 
-def test_mirror_order_direct_urls(mirrors, caplog):
+@pytest.mark.parametrize('alternate', ['b.invalid', 'a.invalid:8443'])
+def test_mirror_order_direct_urls(mirrors, caplog, alternate):
     """Use the origin across paths and omit credentials from the switch notice."""
     mirrors.replies = [(0, 503)]
-    urls = ['https://test:secret@a.invalid:443/one', 'https://b.invalid/data']
+    urls = ['https://test:secret@a.invalid:443/one', f'https://{alternate}/data']
     with caplog.at_level(logging.INFO):
         mirrors.make(base_urls=urls).fetch('a')
         mirrors.make('next', base_urls=['https://a.invalid:443/two', urls[1]]).fetch('b')
     assert mirrors.calls == [*urls, urls[1]]
     notices = [r.message for r in caplog.records if r.message.startswith('Using ')]
-    assert len(notices) == 1 and 'b.invalid' in notices[0]
+    assert len(notices) == 1 and alternate in notices[0]
     assert 'secret' not in notices[0]
 
 
