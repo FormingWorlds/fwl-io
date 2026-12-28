@@ -1682,3 +1682,143 @@ def test_is_fetched_follows_the_extracted_tree_of_an_archive(http_server, tmp_pa
     assert fetcher.is_fetched()
     (tmp_path / VERSIONED / 'nested' / 'm1p0.txt').unlink()
     assert not fetcher.is_fetched()
+
+
+@pytest.fixture
+def mirrors(monkeypatch, tmp_path):
+    """Serve checked bytes through pooch with a clock local to the fetch module."""
+    import time
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(now=0, waits=[], calls=[], replies=[], body=b'data')
+    clock.monotonic = lambda: clock.now
+    clock.sleep = clock.waits.append
+    clock.time = time.time
+    monkeypatch.setattr('fwl_io.fetch.time', clock)
+
+    def serve(url, output_file, pooch):
+        """Return the next response, or a valid file without delay."""
+        clock.calls.append(url.rsplit('/', 1)[0])
+        delay, answer = clock.replies.pop(0) if clock.replies else (0, None)
+        clock.now += delay
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            response = requests.Response()
+            response.status_code = answer
+            raise requests.HTTPError(response=response)
+        Path(output_file).write_bytes(clock.body if answer is None else answer)
+
+    monkeypatch.setattr('fwl_io.fetch.Fetcher._downloader', lambda self, mirror: serve)
+
+    def make(key='demo', **kwargs):
+        """Build a separate dataset that shares the same providers."""
+        digest = hashlib.sha256(clock.body).hexdigest()
+        return create_fetcher(
+            subdir=key,
+            data_root=tmp_path,
+            registry=dict.fromkeys('abc', 'sha256:' + digest),
+            **(kwargs or {'zenodo': ZENODO, 'dataverse': '10.34894/TEST'}),
+        )
+
+    clock.make = make
+    return clock
+
+
+PRIMARY = f'doi:{ZENODO}'
+SECONDARY = 'doi:10.34894/TEST'
+
+
+@pytest.mark.parametrize(
+    'size,delay,switch', [(65536, 5, True), (65537, 20, False), (10, 4.99, False)]
+)
+def test_mirror_order_small_files(mirrors, caplog, size, delay, switch):
+    """Only a slow small file changes the next choice, with one notice per pair."""
+    mirrors.body = b'x' * size
+    mirrors.replies = [(delay, None)]
+    fetcher = mirrors.make()
+    with caplog.at_level(logging.INFO):
+        paths = fetcher.fetch_all()
+        fetcher.fetch_all(offline=True)
+    source = SECONDARY if switch else PRIMARY
+    assert mirrors.calls == [PRIMARY, source, source]
+    assert all(path.read_bytes() == mirrors.body for path in paths)
+    assert fetcher.provenance()[1]['source'] == source + '/'
+    assert caplog.text.count('Using DataverseNL') == int(switch)
+
+
+@pytest.mark.parametrize(
+    'failure', [requests.ReadTimeout(), requests.ConnectTimeout(), 429, 500, 501, 599]
+)
+def test_mirror_order_unavailable(mirrors, failure, caplog):
+    """An unavailable provider goes last across records, even after a slow fallback."""
+    mirrors.replies = [(0, failure), (10, None)]
+    with caplog.at_level(logging.INFO):
+        mirrors.make().fetch('a')
+        mirrors.make('other', zenodo='10.5281/zenodo.123', dataverse='10.34894/B').fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY] + ['doi:10.34894/B'] * 3
+    assert mirrors.waits == []
+    assert caplog.text.count('Using DataverseNL') == 1
+
+
+@pytest.mark.parametrize('answer', [b'corrupt', 404, 408])
+def test_mirror_order_ignores_invalid_file(mirrors, answer):
+    """A slow invalid response never counts as a successful slow download."""
+    mirrors.replies = [(20, answer)]
+    assert mirrors.make().fetch('a').read_bytes() == mirrors.body
+    mirrors.make().fetch('b')
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY]
+    assert mirrors.waits == []
+
+
+def test_mirror_order_both_slow(mirrors):
+    """Equal ranks retain the declared order without a probe."""
+    mirrors.replies = [(20, None)] * 3
+    assert len(mirrors.make().fetch_all()) == 3
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY]
+
+
+@pytest.mark.parametrize(
+    'failure, rounds', [(requests.ReadTimeout(), 4), (429, 4), (501, 1), (b'bad', 1)]
+)
+def test_mirror_order_both_dead(mirrors, failure, rounds):
+    """A source rank never changes the retry budget or permits corrupt placement."""
+    mirrors.replies = [(0, failure)] * 8
+    fetcher = mirrors.make()
+    with pytest.raises(DownloadError):
+        fetcher.fetch('a')
+    assert mirrors.calls == [PRIMARY, SECONDARY] * rounds
+    assert mirrors.waits == ([10, 30, 60] if rounds == 4 else [])
+    assert not (fetcher.target_dir / 'a').exists()
+
+
+def test_mirror_order_single_source_and_archive(mirrors, tmp_path):
+    """A sole source remains usable and a later archive inherits its rank."""
+    mirrors.replies = [(20, None)]
+    mirrors.make(zenodo=ZENODO).fetch_all()
+    assert mirrors.calls == [PRIMARY] * 3
+    registry = _serve_archive(tmp_path, 'data.zip', ARCHIVE_MEMBERS, 'zip')
+    mirrors.body = (tmp_path / 'data.zip').read_bytes()
+    archive = create_fetcher(
+        subdir='archive',
+        registry=registry,
+        data_root=tmp_path,
+        zenodo=ZENODO,
+        dataverse='10.34894/TEST',
+        extract='zip',
+    )
+    assert len(archive.fetch_all()) == 2
+    assert mirrors.calls == [PRIMARY] * 3 + [SECONDARY]
+
+
+def test_mirror_order_direct_urls(mirrors, caplog):
+    """Use the origin across paths and omit credentials from the switch notice."""
+    mirrors.replies = [(0, 503)]
+    urls = ['https://test:secret@a.invalid:443/one', 'https://b.invalid/data']
+    with caplog.at_level(logging.INFO):
+        mirrors.make(base_urls=urls).fetch('a')
+        mirrors.make('next', base_urls=['https://a.invalid:443/two', urls[1]]).fetch('b')
+    assert mirrors.calls == [*urls, urls[1]]
+    notices = [r.message for r in caplog.records if r.message.startswith('Using ')]
+    assert len(notices) == 1 and 'b.invalid' in notices[0]
+    assert 'secret' not in notices[0]
