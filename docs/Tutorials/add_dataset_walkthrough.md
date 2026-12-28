@@ -17,7 +17,7 @@ The steps that you cannot run here are marked **Not run here**: the upload to Ze
 | Registry | The file `<dataset key>.registry.txt` beside the manifest, with the name and the checksum of each file. `fwl-io sync` writes it. |
 | Pin | A DOI written in the manifest. The `zenodo` line pins one version of a Zenodo record; the `dataverse` line pins one mirror. |
 | Entry point | The line in the `pyproject.toml` of a package, in the group `fwl_io.manifests`, through which fwl-io finds the manifest of that package once the package is installed. |
-| DataverseNL | The data repository at dataverse.nl that holds the mirrors, the second download source. |
+| DataverseNL | The data repository at dataverse.nl that holds the mirrors, an alternative download source. |
 | Collection | The place on DataverseNL that holds the mirror datasets. For the Proteus Framework its name is `Proteus_Fr`. |
 | Draft | A dataset on DataverseNL that is not published: only people with access to the collection see it. |
 
@@ -226,7 +226,7 @@ The dataset works with Zenodo as its one source. Steps 7 to 9 give it a second s
 
 ## 7. Try the mirror without a write
 
-A mirror is a copy of the record on DataverseNL, which a fetch uses when Zenodo does not answer. `Proteus_Fr` is the collection of the Proteus Framework there. The command that creates one has a dry run, which downloads the files and builds the metadata and stops before it writes to DataverseNL. It needs no token:
+A mirror is a copy of the record on DataverseNL, which a fetch can [try first](../Explanations/design.md#download-order) when Zenodo is slow or unavailable. `Proteus_Fr` is the collection of the Proteus Framework there. The command that creates one has a dry run, which downloads the files and builds the metadata and stops before it writes to DataverseNL. It needs no token:
 
 ```bash
 fwl-io mirror 10.5281/zenodo.15728072 --collection Proteus_Fr --dry-run

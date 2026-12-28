@@ -1,6 +1,6 @@
 # Mirror a deposit to Dataverse
 
-Zenodo is the primary source of every dataset. DataverseNL is a download mirror: the second link in the fetch fallback chain, so a dataset stays reachable when Zenodo is unavailable. This guide covers mirroring one pinned Zenodo deposit into the Proteus Framework collection. It is written for the maintainer who runs the workflows; a dataset owner who needs a mirror starts at [A mirror for my dataset](update_dataset.md#a-mirror-for-my-dataset).
+Zenodo is the primary source of every dataset. DataverseNL hosts a mirror that can [take priority](../Explanations/design.md#download-order) when Zenodo is slow or unavailable. This guide covers mirroring one pinned Zenodo deposit into the Proteus Framework collection. It is written for the maintainer who runs the workflows; a dataset owner who needs a mirror starts at [A mirror for my dataset](update_dataset.md#a-mirror-for-my-dataset).
 
 ## When to mirror
 

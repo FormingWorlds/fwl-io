@@ -65,7 +65,7 @@ For every requested file:
 1. Present under the data root with a matching checksum: done.
 2. Present in the read-only shared cache (`FWL_DATA_CACHE`) with a matching checksum: copied in atomically.
 3. Offline mode active: error naming the file and resolved root.
-4. Otherwise: downloaded via Zenodo, then the Dataverse mirror, verified, placed atomically.
+4. Otherwise, try the sources in the current [download order](design.md#download-order), check the file against the registry and place it atomically.
 
 ## Provenance
 

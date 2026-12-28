@@ -12,7 +12,7 @@ Until now, each model (PROTEUS, MORS, JANUS, Aragog, Zalmoxis, SPIDER) carried i
 
 - **Manifests**: datasets declared in TOML with their location below `FWL_DATA`, a pinned Zenodo version DOI, an optional Dataverse mirror, and the models that require them.
 - **Committed registries**: file names and checksums generated from the Zenodo API by `fwl-io sync`, pinned in version control, reviewed like code.
-- **Verified, mirrored, atomic fetching**: every file checked against its registry hash, tried against Zenodo first and the mirror second, and moved into place atomically.
+- **Verified, mirrored, atomic fetching**: fwl-io can [change the download order](Explanations/design.md#download-order) if Zenodo is slow. It checks each file against the registry and moves it into place atomically.
 - **Offline-first operation**: full support for cluster compute nodes without internet access, including a read-only group cache consulted before any download.
 
 The motivation and discussion history live in [PROTEUS issue #605](https://github.com/FormingWorlds/PROTEUS/issues/605) and [discussion #592](https://github.com/orgs/FormingWorlds/discussions/592).

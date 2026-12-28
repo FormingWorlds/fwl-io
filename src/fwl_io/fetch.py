@@ -6,8 +6,14 @@ The fetch order for every file is:
 2. The file exists in the read-only shared cache (``FWL_DATA_CACHE``) with a
    matching checksum and is copied into the data root atomically.
 3. Offline mode is active: raise ``OfflineDataError``.
-4. Download from each mirror in turn (Zenodo first, then Dataverse), verify
-   the checksum, and move the file into place atomically.
+4. Try the available mirrors in order, verify the checksum and move the
+   file into place atomically.
+
+Each process starts in declared order (base URLs, Zenodo, DataverseNL).
+A verified file of at most 64 KiB that takes at least 5 seconds puts its
+provider behind unmarked providers. Larger downloads have no speed test.
+Timeouts and HTTP 429 or 5xx responses put a provider last. Ties keep the
+declared order. No measurement requires a separate request.
 
 Downloads are performed by pooch, which resolves ``doi:`` URLs for Zenodo
 and Dataverse records natively. Files are never written directly to their
@@ -60,15 +66,19 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pooch
+import requests
 from filelock import FileLock, Timeout
+from urllib3.exceptions import ReadTimeoutError
 
 from fwl_io.archive import ARCHIVE_KINDS, extract_archive
 from fwl_io.doi import zenodo_record_id
@@ -108,6 +118,78 @@ _RETRY_BACKOFF_S: tuple[float, ...] = (10.0, 30.0, 60.0)
 # instead of inheriting pooch's scalar default. Applied to the DOI and
 # direct-URL paths alike.
 _DOWNLOAD_TIMEOUT_S: tuple[float, float] = (10.0, 60.0)
+
+
+_SLOW_SECONDS = 5.0
+_SMALL_FILE_BYTES = 64 * 1024
+_SLOW = 1
+_UNAVAILABLE = 2
+
+
+def _provider(mirror: str) -> str:
+    """Identify a DOI provider across records or a direct origin without credentials."""
+    if mirror.startswith('doi:'):
+        return 'Zenodo' if mirror.startswith('doi:10.5281/') else 'DataverseNL'
+    try:
+        url = urlsplit(mirror)
+        port = url.port or {'http': 80, 'https': 443}.get(url.scheme)
+    except ValueError:
+        return 'invalid URL'
+    return f'{url.scheme}://{url.hostname}:{port}'
+
+
+def _unavailable(exc: Exception) -> bool:
+    """Distinguish timeouts and server errors from file errors and retry policy."""
+    status = getattr(getattr(exc, 'response', None), 'status_code', None)
+    if isinstance(status, int):
+        return status == 429 or 500 <= status < 600
+    # Requests wraps a timeout during a streamed read in ConnectionError.
+    return isinstance(exc, (requests.Timeout, TimeoutError)) or (
+        isinstance(exc, requests.ConnectionError)
+        and isinstance(exc.__context__, ReadTimeoutError)
+    )
+
+
+class _MirrorOrder:
+    """Share ranks between fetchers without holding a lock during a transfer."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.rank: dict[str, int] = {}
+        self.reported: set[tuple[str, str]] = set()
+
+    def ordered(self, mirrors: list[str]) -> list[str]:
+        """Take one stable snapshot per round, leaving the declared order intact."""
+        with self.lock:
+            return sorted(mirrors, key=lambda url: self.rank.get(_provider(url), 0))
+
+    def mark(self, provider: str, rank: int) -> None:
+        """Keep the worst observation until the process exits."""
+        with self.lock:
+            self.rank[provider] = max(rank, self.rank.get(provider, 0))
+
+    def report(self, primary: str, used: str) -> None:
+        """Report a successful switch once per provider pair."""
+        with self.lock:
+            rank = self.rank.get(primary)
+            if not rank or primary == used or (primary, used) in self.reported:
+                return
+            self.reported.add((primary, used))
+        reason = 'slow' if rank == _SLOW else 'unavailable'
+        log.warning('Using %s because %s was %s.', used, primary, reason)
+
+
+_order = _MirrorOrder()
+
+
+def _reset_order() -> None:
+    """Give forked children empty ranks and a fresh lock."""
+    global _order
+    _order = _MirrorOrder()
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_reset_order)
 
 
 def _fwl_io_version() -> str:
@@ -448,7 +530,7 @@ class Fetcher:
     ) -> tuple[str, str]:
         """Download and checksum-verify ``fname`` into ``into_dir``.
 
-        Each round tries every mirror once (Zenodo first, then Dataverse), so a
+        Each round tries each mirror at most once in the current order, so a
         transient failure on one mirror falls over to the next at once rather
         than waiting out the backoff. When a round ends with no success and at
         least one transient failure, the loop waits ``_RETRY_BACKOFF_S`` and
@@ -471,14 +553,22 @@ class Fetcher:
                 time.sleep(delay)
             errors = []
             retriable = False
-            for mirror in self.mirrors:
+            for mirror in _order.ordered(self.mirrors):
+                provider = _provider(mirror)
+                start = time.monotonic()
                 try:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
                 except Exception as exc:  # noqa: BLE001 -- classified for retry, tried per mirror
+                    if _unavailable(exc):
+                        _order.mark(provider, _UNAVAILABLE)
                     errors.append(f'{mirror}: {exc}')
                     retriable = retriable or is_transient(exc)
                     log.warning('mirror failed for %s: %s', fname, exc)
                     continue
+                if time.monotonic() - start >= _SLOW_SECONDS:
+                    if Path(got).stat().st_size <= _SMALL_FILE_BYTES:
+                        _order.mark(provider, _SLOW)
+                _order.report(_provider(self.mirrors[0]), provider)
                 return got, mirror
             if not retriable:
                 break
@@ -864,7 +954,7 @@ def create_fetcher(
     registry : dict | str | Path | None
         Name-to-hash mapping, or the path of a committed registry file.
     base_urls : list[str] | None
-        Direct base URLs, tried before the DOI mirrors (used in tests and for
+        Direct base URLs, initially ahead of DOI mirrors (used in tests and for
         non-DOI sources).
     data_root : str | Path | None
         Override for the data root; defaults to the resolved FWL_DATA tree.

@@ -1822,3 +1822,23 @@ def test_mirror_order_direct_urls(mirrors, caplog):
     notices = [r.message for r in caplog.records if r.message.startswith('Using ')]
     assert len(notices) == 1 and 'b.invalid' in notices[0]
     assert 'secret' not in notices[0]
+
+
+def test_mirror_order_stream_timeout(mirrors):
+    """Requests can wrap a read timeout while it streams a response body."""
+    from urllib3.exceptions import ReadTimeoutError
+
+    failure = requests.ConnectionError()
+    failure.__context__ = ReadTimeoutError(None, None, 'read timeout')
+    mirrors.replies = [(0, failure)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == []
+
+
+def test_mirror_order_alternate_fails(mirrors):
+    """A bad copy on the preferred mirror still falls back to the slow primary."""
+    mirrors.replies = [(10, None), (0, b'bad')]
+    paths = mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY]
+    assert all(path.read_bytes() == mirrors.body for path in paths)
