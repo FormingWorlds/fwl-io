@@ -127,13 +127,21 @@ _reported: set[tuple[str, str]] = set()
 def _provider(mirror: str) -> str:
     """Identify a DOI provider across records or a direct origin without credentials."""
     if mirror.startswith('doi:'):
-        return 'Zenodo' if mirror.startswith('doi:10.5281/') else 'DataverseNL'
+        prefix = mirror[4:].partition('/')[0]
+        return {'10.5281': 'Zenodo', '10.34894': 'DataverseNL'}.get(prefix, prefix)
     try:
         url = urlsplit(mirror)
         port = url.port or {'http': 80, 'https': 443}.get(url.scheme)
     except ValueError:
         return 'invalid URL'
     return f'{url.scheme}://{url.hostname}:{port}'
+
+
+def _check_doi_status(response: requests.Response, **kwargs) -> None:
+    """Check server errors before pooch parses a DOI metadata response."""
+    if response.status_code == 429 or 500 <= response.status_code < 600:
+        response.close()
+        response.raise_for_status()
 
 
 def _unavailable(exc: Exception) -> bool:
@@ -149,7 +157,7 @@ def _unavailable(exc: Exception) -> bool:
 
 def _report_switch(primary: str, used: str) -> None:
     """Report a successful switch once per provider pair."""
-    if primary in _rank and primary != used and (primary, used) not in _reported:
+    if _rank.get(used, 0) < _rank.get(primary, 0) and (primary, used) not in _reported:
         _reported.add((primary, used))
         reason = 'slow' if _rank[primary] == _SLOW else 'unavailable'
         log.warning('Using %s because %s was %s.', used, primary, reason)
@@ -320,9 +328,9 @@ class Fetcher:
         if base_urls:
             self.mirrors.extend(url if url.endswith('/') else url + '/' for url in base_urls)
         if zenodo:
-            self.mirrors.append(f'doi:{zenodo}/')
+            self.mirrors.append(f'doi:{zenodo.removeprefix("doi:")}/')
         if dataverse:
-            self.mirrors.append(f'doi:{dataverse}/')
+            self.mirrors.append(f'doi:{dataverse.removeprefix("doi:")}/')
         if not self.mirrors:
             raise ValueError('no data source: provide zenodo, dataverse, or base_urls')
 
@@ -470,7 +478,11 @@ class Fetcher:
         """
         progressbar = self.progress and _progressbar_supported()
         if mirror.startswith('doi:'):
-            return pooch.DOIDownloader(progressbar=progressbar, timeout=_DOWNLOAD_TIMEOUT_S)
+            return pooch.DOIDownloader(
+                progressbar=progressbar,
+                timeout=_DOWNLOAD_TIMEOUT_S,
+                hooks={'response': _check_doi_status},
+            )
         return pooch.HTTPDownloader(progressbar=progressbar, timeout=_DOWNLOAD_TIMEOUT_S)
 
     def _retrieve_once(self, mirror: str, fname: str, known_hash: str, into_dir: Path) -> str:
@@ -529,10 +541,10 @@ class Fetcher:
                     retriable = retriable or is_transient(exc)
                     log.warning('mirror failed for %s: %s', fname, exc)
                     continue
-                if time.monotonic() - start >= _SLOW_SECONDS:
-                    if Path(got).stat().st_size <= _SMALL_FILE_BYTES:
-                        _rank.setdefault(provider, _SLOW)
+                elapsed = time.monotonic() - start
                 _report_switch(providers[self.mirrors[0]], provider)
+                if elapsed >= _SLOW_SECONDS and Path(got).stat().st_size <= _SMALL_FILE_BYTES:
+                    _rank.setdefault(provider, _SLOW)
                 return got, mirror
             if not retriable:
                 break
