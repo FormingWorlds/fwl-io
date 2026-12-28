@@ -143,8 +143,7 @@ def _unavailable(exc: Exception) -> bool:
         return status == 429 or 500 <= status < 600
     # Requests wraps a timeout during a streamed read in ConnectionError.
     return isinstance(exc, (requests.Timeout, TimeoutError)) or (
-        isinstance(exc, requests.ConnectionError)
-        and isinstance(exc.__context__, ReadTimeoutError)
+        isinstance(exc, requests.ConnectionError) and isinstance(exc.__context__, ReadTimeoutError)
     )
 
 
