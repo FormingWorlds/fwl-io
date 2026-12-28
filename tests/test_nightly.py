@@ -1,0 +1,56 @@
+"""Exercise the scheduled mirror step with offline command output."""
+
+import os
+import subprocess
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+WORKFLOW = (Path(__file__).parents[1] / '.github/workflows/nightly.yml').read_text()
+
+
+def test_only_monday_warns():
+    """A manual run and the Wednesday schedule both require an answer."""
+    assert WORKFLOW.count('- cron:') == 2
+    for day in (1, 3):
+        assert f"- cron: '17 3 * * {day}'" in WORKFLOW
+    assert "github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1'" in WORKFLOW
+    assert "&& 'warn' || 'fail'" in WORKFLOW
+    assert 'workflow_dispatch:' in WORKFLOW
+
+
+@pytest.mark.parametrize('policy', ['warn', 'fail'])
+@pytest.mark.parametrize(
+    'code, lines',
+    [
+        (0, ['PASS a']),
+        (3, ['PASS a', 'UNREACHABLE b']),
+        (4, ['UNREACHABLE a', 'UNREACHABLE b']),
+        (124, ['UNREACHABLE a', 'UNCHECKED b']),
+        (124, ['FAIL a', 'UNCHECKED b']),
+        (1, ['UNREACHABLE a', 'FAIL b']),
+        (1, ['FAIL a']),
+        (2, ['unexpected error']),
+    ],
+)
+def test_mirror_verdict(tmp_path, policy, code, lines):
+    """A timeout cannot hide a wrong pin. The summary includes unfinished pins."""
+    summary = tmp_path / 'summary'
+    summary.touch()
+    step = dedent(WORKFLOW.split('Check the DataverseNL mirror pins')[1].split('run: |')[1])
+    stub = 'fwl-io() { cat pins.txt; return ' + str(code) + '; }\n'
+    (tmp_path / 'pins.txt').write_text('\n'.join(lines) + '\n')
+    result = subprocess.run(
+        ['bash', '-e', '-c', stub + step],
+        cwd=tmp_path,
+        env={**os.environ, 'FWL_UNANSWERED': policy, 'GITHUB_STEP_SUMMARY': str(summary)},
+        capture_output=True,
+        text=True,
+    )
+    transient = code in (3, 4, 124) and 'FAIL a' not in lines
+    expected = 0 if transient and policy == 'warn' else code
+    assert result.returncode == expected, result.stderr
+    assert all(line in result.stdout for line in lines)
+    assert all(line in summary.read_text() for line in lines if line.startswith('UN'))

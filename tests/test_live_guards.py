@@ -204,3 +204,65 @@ def test_registry_reads(monkeypatch, answers, outcome, attempts):
         pytest.fail(f'Unexpected registry skip: {exc}')
     assert fetch.call_args_list == [call(first)] + [call(second)] * attempts
     assert sleep.call_args_list == [call(15)] * (attempts - 1)
+
+
+def _reply(number, registry, community=ACCEPTED):
+    """Return a version record with the requested checksums and community."""
+    files = [{'key': key, 'checksum': value} for key, value in registry.items()]
+    return {'id': number, 'files': files, **community}
+
+
+@pytest.mark.parametrize(
+    'answer, fault',
+    [
+        (requests.Timeout('slow'), None),
+        (_http_error(429), None),
+        (_http_error(500), None),
+        (REFUSED, None),
+        (_reply(2, REGISTRY), None),
+        (_reply(2, {**REGISTRY, 'c.dat': 'md5:' + '0' * 32}), 'drifted'),
+        (_reply(2, REGISTRY, OUTSIDE), 'community'),
+        (_http_error(404), '404'),
+        (_http_error(403, 'application/json'), '403'),
+    ],
+    ids=['timeout', 'rate', 'server', 'html', 'good', 'checksum', 'outside', 'gone', 'restricted'],
+)
+@pytest.mark.parametrize('policy', ['warn', 'fail'])
+def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy):
+    """A fault between timeouts fails either run. Both runs list every unanswered DOI."""
+    summary = tmp_path / 'summary'
+    summary.write_text('Earlier step\n')
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
+    monkeypatch.setenv('FWL_UNANSWERED', policy)
+    pins = [
+        SimpleNamespace(
+            zenodo=f'10.5281/zenodo.{i}', key=str(i), files=None, registry=REGISTRY.copy
+        )
+        for i in range(1, 4)
+    ]
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+    monkeypatch.setattr(live.time, 'sleep', lambda seconds: None)
+    reads = []
+
+    def get(url, timeout):
+        """Keep the first and last records unavailable on every attempt."""
+        number = int(url.rsplit('/', 1)[1])
+        reads.append(number)
+        if number != 2:
+            raise requests.Timeout('slow')
+        if isinstance(answer, Exception):
+            raise answer
+        response = Mock()
+        response.json.return_value = answer
+        return response
+
+    monkeypatch.setattr(requests, 'get', get)
+    outcome = pytest.raises(AssertionError, match=fault or 'unanswered')
+    with outcome if fault or policy == 'fail' else nullcontext():
+        live.test_committed_registries_match_live_zenodo_records()
+    assert reads[:TRIES] == [1] * TRIES and reads[-TRIES:] == [3] * TRIES
+    assert reads.count(2) == (TRIES if isinstance(answer, Exception) and not fault else 1)
+    text = summary.read_text()
+    assert text.startswith('Earlier step\n')
+    assert all(pins[i].zenodo in text for i in (0, 2))
+    assert (pins[1].zenodo in text) == (isinstance(answer, Exception) and not fault)
