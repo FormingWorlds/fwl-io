@@ -1941,6 +1941,6 @@ def test_mirror_order_bad_port(mirrors):
 def test_mirror_order_dataverse_providers(mirrors):
     """A 503 at another Dataverse installation leaves DataverseNL unmarked."""
     mirrors.replies = [(0, 503), (0, 503), (0, None)]
-    mirrors.make(dataverse='10.7910/DVN/X').fetch('a')
+    mirrors.make(zenodo=ZENODO, dataverse='10.7910/DVN/X').fetch('a')
     mirrors.make('next').fetch('b')
     assert mirrors.calls == [PRIMARY, 'doi:10.7910/DVN/X', PRIMARY, SECONDARY]
