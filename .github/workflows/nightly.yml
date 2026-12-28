@@ -2,12 +2,15 @@ name: Nightly
 
 on:
   schedule:
-    - cron: '17 3 * * 1'  # weekly, Monday 03:17 UTC
+    - cron: '17 3 * * 1'
+    - cron: '17 3 * * 3'
   workflow_dispatch:
 
 jobs:
   live-checks:
     runs-on: ubuntu-latest
+    env:
+      FWL_UNANSWERED: ${{ github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1' && 'warn' || 'fail' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,19 +20,23 @@ jobs:
           python-version: '3.12'
       - name: Install package
         run: pip install -e ".[develop]"
-      - name: Run slow tier (live Zenodo checks)
-        run: pytest -m slow
+      - name: Check Zenodo registries and community membership
+        run: pytest -s tests/test_live.py::test_committed_registries_match_live_zenodo_records
       - name: Check the DataverseNL mirror pins
         if: ${{ !cancelled() }}
-        # Exit 1 (a wrong pin) and 4 (no pin could be read) fail the job; exit 3 (some pins
-        # unreadable after the retries, the rest served) leaves a warning and passes.
         run: |
           set +e
           fwl-io check-mirrors | tee mirrors.txt
-          code=${PIPESTATUS[0]}
-          if [ "$code" -eq 3 ]; then
-            echo "::warning title=Mirror pins not all checked::$(grep -c '^UNREACHABLE' mirrors.txt) pin(s) could not be read; see the step log"
-            { echo '### Mirror pins not all checked'; grep '^UNREACHABLE' mirrors.txt; } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          codes=("${PIPESTATUS[@]}")
+          set -e
+          code=${codes[0]}
+          if (( codes[1] )); then exit 1; fi
+          if grep -Eq '^(UNREACHABLE|UNCHECKED) ' mirrors.txt; then
+            echo '### Mirror pins without an answer' >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^(UNREACHABLE|UNCHECKED) ' mirrors.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+            if [[ $FWL_UNANSWERED == warn && $code =~ ^(3|4|124)$ ]] && ! grep -q '^FAIL ' mirrors.txt; then
+              echo '::warning::Some mirror pins have no answer. See the job summary.'
+              exit 0
+            fi
           fi
           exit "$code"

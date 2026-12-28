@@ -13,7 +13,7 @@ ruff format --check src tests
 python tools/agents/check_agents_md.py
 ```
 
-One test file: `pytest tests/test_registry.py -q`. A pull request that changes `shared_manifest.toml`, `sync.py`, `test_live.py` or `community.yaml` also runs one live test (`community.yaml`): every record of the shared manifest must be in a Zenodo community. The weekly nightly runs `pytest -m slow` (live Zenodo reads) and `fwl-io check-mirrors` (live DataverseNL pins); run them by hand only when a change touches those paths, and not in a loop. Docs: `pip install -e ".[docs]"`, then `zensical build --clean`.
+One test file: `pytest tests/test_registry.py -q`. A pull request that changes `shared_manifest.toml`, `sync.py`, `test_live.py` or `community.yaml` also runs one live test (`community.yaml`): every record of the shared manifest must be in a Zenodo community. On Monday and Wednesday, Nightly runs the registry test in `tests/test_live.py` and `fwl-io check-mirrors`. Run them manually only for changes to those checks. Avoid repeated requests. Docs: `pip install -e ".[docs]"`, then `zensical build --clean`.
 
 <!-- fwl-core:begin sha256=a068b422083dfd1c -->
 ## PROTEUS ecosystem rules

@@ -1,7 +1,7 @@
 name: Shared manifest records are in the Zenodo community
 
 # Runs only for a pull request that changes the shared manifest, the check or this file:
-# it reads each record that the manifest pins from Zenodo. The weekly job runs the same test.
+# it reads each record that the manifest pins from Zenodo.
 
 on:
   pull_request:

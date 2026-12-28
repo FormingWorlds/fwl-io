@@ -1,11 +1,6 @@
-"""Live checks against the real Zenodo API (nightly tier only).
+"""Read Zenodo records on schedule and check community membership on pull requests."""
 
-These tests need network access and are excluded from PR CI by the slow
-marker. They exist so drift between a committed registry and its live
-Zenodo record is detected by the scheduled run instead of by a user's
-failing fetch.
-"""
-
+import os
 import time
 
 import pytest
@@ -14,33 +9,59 @@ import requests
 from fwl_io.manifest import load_manifest, shared_manifest_path
 from fwl_io.sync import (
     ZENODO_COMMUNITIES,
+    _extract_files,
     fetch_zenodo_record,
-    fetch_zenodo_registry,
     in_community,
     select_files,
 )
+from fwl_io.transient import is_transient
 
 pytestmark = pytest.mark.slow
 
 
 def test_committed_registries_match_live_zenodo_records():
+    """Check all selected files and community membership from one response per DOI."""
     datasets = load_manifest(shared_manifest_path())
     assert datasets, 'the shared manifest declares no datasets'
-    records = {}
+    records, faults, unanswered = {}, [], []
     for ds in datasets:
-        if ds.zenodo not in records:
+        doi = ds.zenodo
+        if doi not in records:
+            records[doi] = None
             try:
-                records[ds.zenodo] = _record(fetch_zenodo_registry, ds.zenodo)
+                record = _record(fetch_zenodo_record, doi, transient_only=True)
+                if not in_community(record):
+                    faults.append(f'{doi} outside a framework community')
+                records[doi] = _extract_files(record)
             except requests.RequestException as exc:
-                if _client_refused(exc):
-                    pytest.skip(f'Zenodo refused this client at {ds.zenodo} (HTML 403)')
-                raise
-        live = records[ds.zenodo]
-        if ds.files is not None:
-            live = select_files(live, ds.files, source=ds.key)
-        assert live == ds.registry(), (
-            f'{ds.key}: committed registry has drifted from Zenodo record {ds.zenodo}'
+                transient = _client_refused(exc) or is_transient(exc, cert_is_transient=False)
+                (unanswered if transient else faults).append(f'{doi} ({exc})')
+            except (ValueError, AttributeError, KeyError, TypeError) as exc:
+                faults.append(f'{doi} ({exc})')
+        live = records[doi]
+        try:
+            expected = ds.registry()
+            if live is None:
+                continue
+            if ds.files is not None:
+                live = select_files(live, ds.files, source=ds.key)
+            if not live or live != expected:
+                faults.append(f'{ds.key} registry has drifted from Zenodo record {doi}')
+        except (OSError, ValueError) as exc:
+            faults.append(f'{doi} ({exc})')
+
+    if unanswered:
+        report = 'Zenodo records unanswered after retries\n' + '\n'.join(
+            f'- {item}' for item in unanswered
         )
+        if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
+            with open(summary, 'a', encoding='utf-8') as stream:
+                print(f'### {report}', file=stream)
+        if os.environ.get('FWL_UNANSWERED') == 'warn':
+            print(f'::warning::{len(unanswered)} unanswered Zenodo records. See the job summary.')
+        else:
+            faults.append(report)
+    assert not faults, '\n'.join(faults)
 
 
 def _client_refused(exc):
@@ -52,14 +73,15 @@ def _client_refused(exc):
     return 'html' in response.headers.get('Content-Type', '').lower()
 
 
-def _record(fetch, doi, tries=4):
+def _record(fetch, doi, tries=4, *, transient_only=False):
     """Retry a Zenodo read unless the record is restricted, missing or withdrawn."""
     for _ in range(tries - 1):
         try:
             return fetch(doi)
         except requests.RequestException as exc:
             status = getattr(exc.response, 'status_code', None)
-            if status in (403, 404, 410) and not _client_refused(exc):
+            permanent = transient_only and not is_transient(exc, cert_is_transient=False)
+            if (permanent or status in (403, 404, 410)) and not _client_refused(exc):
                 raise
             time.sleep(15)
     return fetch(doi)

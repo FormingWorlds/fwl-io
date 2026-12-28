@@ -25,7 +25,7 @@ A dataset is pinned to one version of a Zenodo record and to a committed list of
 | Dataset owner | Brings the record, or its new version, into a Zenodo community of the framework ([the rule and the routes](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)), alone or through a dataset request. Changes the pin and the registry in a pull request on the repository that holds the manifest. | A GitHub account; a Zenodo account for an own upload; edit access to the record for a new version |
 | Maintainer of the repository that holds the manifest | Reviews and merges the pull request, and makes the release that carries it. | Write access to that repository |
 | Maintainer of the framework | Accepts or refuses a dataset request. Uploads data to Zenodo on request, and accepts a record that is submitted to the PROTEUS Framework community. Runs the workflows that hold the DataverseNL token (the mirror, the publish, and the draft job of the weekly report workflow), and approves their runs. For the shared manifest, also the row above. | Two rights, which the maintainers hold together: membership of the GitHub team `proteus-maintainer` for the workflows, and the curator role in the Zenodo community for the acceptance |
-| The **Nightly** workflow, once a week | Compares the committed registries of the shared manifest with Zenodo, checks that each of its records is in a Zenodo community of the framework, and checks every `dataverse` pin of the shared manifest. Reports a difference; changes nothing. | Nothing |
+| The **Nightly** workflow, Monday and Wednesday | Compares the committed registries of the shared manifest with Zenodo, checks that each of its records is in a Zenodo community of the framework, and checks every `dataverse` pin of the shared manifest. Reports a difference; changes nothing. | Nothing |
 | The weekly report | Lists the datasets without a mirror and the records with a newer version. Changes nothing. | Nothing |
 | The daily PALEOS check (`latest-paleos.yaml`) | Runs `fwl-io latest --prefix interior.eos.paleos`: fails when a PALEOS record has a newer version on Zenodo than its pin, when Zenodo no longer serves a pinned record, or when no PALEOS record could be read; warns when one could not be read for now. Changes nothing. | Nothing |
 
@@ -113,7 +113,7 @@ zenodo = "10.5281/zenodo.23278603"
 
 A mirror dataset on DataverseNL is a copy of one Zenodo version. It stays a correct mirror of that version, and it does not become a mirror of the next one. The new version needs a new mirror dataset and a new `dataverse` pin ([next section](#a-mirror-for-my-dataset)). With the old `dataverse` line removed (step 4) and until the new pin is merged, the dataset has no fallback: a fetch downloads from Zenodo, and fails when Zenodo does not answer.
 
-Do not keep the old `dataverse` pin beside the new `zenodo` DOI. `fwl-io check-mirrors` reports such a pin as wrong and exits 1, which fails the weekly job when the dataset is in the shared manifest:
+Do not keep the old `dataverse` pin beside the new `zenodo` DOI. `fwl-io check-mirrors` reports such a pin as wrong and exits 1, which fails the Nightly job when the dataset is in the shared manifest:
 
 ```text
 FAIL <dataset key>: doi:10.34894/EHV2DU does not name Zenodo 10.5281/zenodo.23278603 as its source
@@ -177,7 +177,7 @@ For a dataset of the shared manifest, a maintainer can do steps 1 and 2 with the
 
 ## Data that a code also downloads with its own script
 
-A code can hold Zenodo record ids outside any manifest. AGNI's `src/get_data.sh` downloads its data with record ids written in the script; `gases.zip` of the example comes from record 21390786 there, and no fwl-io manifest declares that record. A new version of such a record needs the id changed in that script too, in a pull request on that code. fwl-io does not read these ids: `fwl-io check`, `fwl-io check-mirrors` and the weekly job do not see them.
+A model can also specify a Zenodo record ID outside any manifest, for example in AGNI's `src/get_data.sh`. Update such an ID in a pull request on that model. The Nightly job, `fwl-io check` and `fwl-io check-mirrors` read only the installed manifests.
 
 [Use fwl-io data from a non-Python code](non_python_codes.md) shows how such a code reads a dataset through the `fwl-io` command.
 
@@ -185,9 +185,11 @@ A code can hold Zenodo record ids outside any manifest. AGNI's `src/get_data.sh`
 
 Two things run every week, and neither changes anything: the workflow named **Nightly**, which this section describes, and the weekly report of datasets without a mirror ([The weekly report, the draft and the pin](mirror_dataset.md#the-weekly-report-the-draft-and-the-pin)). A third runs every day and changes nothing either: the PALEOS check `latest-paleos.yaml`, which fails when a PALEOS record has a newer version than its pin ([fwl-io latest](../Reference/cli.md#fwl-io-latest)).
 
-The **Nightly** workflow runs every Monday, in two steps.
+The **Nightly** workflow checks all records every Monday and Wednesday at 03:17 UTC. Each run also checks all mirror pins.
 
-- **Run slow tier (live Zenodo checks)** reads the Zenodo record of every dataset in the shared manifest and compares its file names and checksums with the committed registry. A difference means that the record changed after the registry was written, or that the registry was edited by hand. Run `fwl-io sync` on the manifest, read the diff, and open a pull request, or restore the registry. The same step fails with `not in a Zenodo community of ('proteus_framework', 'paleos')` and a list of DOIs when a record of the shared manifest is not an accepted record of one of them, and with `not read after the retries` when Zenodo did not answer for a record. For a record outside the communities: bring the record into the community ([Add a dataset](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)), or replace its pin.
-- **Check the DataverseNL mirror pins** runs `fwl-io check-mirrors`. A `FAIL` line names a pin that does not serve its dataset: remove or replace the pin in a pull request. An `UNREACHABLE` line names a pin that could not be read: when the other pins are served, the job passes with a warning, and the next run reads the pin again.
+- **Check Zenodo registries and community membership** compares the selected file names and checksums with each committed registry. For a difference, run `fwl-io sync` on the manifest and inspect the diff. Open a pull request or restore the registry. Each record must belong to `proteus_framework` or `paleos`. [Submit the record to the community](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo) or replace its pin.
+- **Check the DataverseNL mirror pins** runs `fwl-io check-mirrors`. For a wrong pin, remove or replace it in a pull request. The command marks a pin it cannot read as `UNREACHABLE`. It marks a pin without a verdict at the deadline as `UNCHECKED`.
+
+A wrong checksum, a missing record or a wrong pin fails any run. The summary lists unanswered records and unfinished pins. These cause a warning on Monday and a failure on Wednesday or in a manual run.
 
 The weekly report lists the records with a newer version, and a report changes nothing: a new version stays unused until its owner follows [A record has a new version](#a-record-has-a-new-version). The job reads the manifests installed in its run, which is the shared manifest alone. It does not read the manifest of a model; the repository of that model is the place for such a check.

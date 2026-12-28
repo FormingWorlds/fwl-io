@@ -148,12 +148,16 @@ def test_a_record_outside_the_communities_fails(check):
     'answers, outcome, attempts',
     [
         ([requests.ReadTimeout(), REGISTRY.copy()], nullcontext(), 2),
-        ([requests.ReadTimeout()] * TRIES, pytest.raises(requests.ReadTimeout), TRIES),
-        ([_http_error(404, 'text/html')], pytest.raises(requests.HTTPError), 1),
-        ([_http_error(410, 'text/html')], pytest.raises(requests.HTTPError), 1),
-        ([ValueError('concept DOI')], pytest.raises(ValueError, match='concept DOI'), 1),
-        ([_http_error(403, 'application/json')], pytest.raises(requests.HTTPError), 1),
-        ([REFUSED] * TRIES, pytest.raises(pytest.skip.Exception, match='refused'), TRIES),
+        (
+            [requests.ReadTimeout()] * TRIES,
+            pytest.raises(AssertionError, match='unanswered'),
+            TRIES,
+        ),
+        ([_http_error(404, 'text/html')], pytest.raises(AssertionError, match='HTTP'), 1),
+        ([_http_error(410, 'text/html')], pytest.raises(AssertionError, match='HTTP'), 1),
+        ([ValueError('concept DOI')], pytest.raises(AssertionError, match='concept DOI'), 1),
+        ([_http_error(403, 'application/json')], pytest.raises(AssertionError, match='HTTP'), 1),
+        ([REFUSED] * TRIES, pytest.raises(AssertionError, match='unanswered'), TRIES),
         (
             [{**REGISTRY, 'c.dat': 'md5:' + 'f' * 32}],
             pytest.raises(AssertionError, match='drifted'),
@@ -192,10 +196,13 @@ def test_registry_reads(monkeypatch, answers, outcome, attempts):
 
     whole = SimpleNamespace(zenodo=second, key='c', files=None, registry=REGISTRY.copy)
     pins = [subset('a.dat'), whole, subset('b.dat')]
-    fetch = Mock(side_effect=[record.copy(), *answers])
+    replies = [_reply(2, a) if isinstance(a, dict) else a for a in answers]
+    fetch = Mock(side_effect=[_reply(1, record), *replies])
+    monkeypatch.delenv('FWL_UNANSWERED', raising=False)
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
     sleep = Mock()
     monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
-    monkeypatch.setattr(live, 'fetch_zenodo_registry', fetch)
+    monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
     monkeypatch.setattr(live.time, 'sleep', sleep)
     try:
         with outcome:
@@ -223,9 +230,21 @@ def _reply(number, registry, community=ACCEPTED):
         (_reply(2, {**REGISTRY, 'c.dat': 'md5:' + '0' * 32}), 'drifted'),
         (_reply(2, REGISTRY, OUTSIDE), 'community'),
         (_http_error(404), '404'),
+        (_http_error(401), '401'),
         (_http_error(403, 'application/json'), '403'),
     ],
-    ids=['timeout', 'rate', 'server', 'html', 'good', 'checksum', 'outside', 'gone', 'restricted'],
+    ids=[
+        'timeout',
+        'rate',
+        'server',
+        'html',
+        'good',
+        'checksum',
+        'outside',
+        'gone',
+        'unauthorised',
+        'restricted',
+    ],
 )
 @pytest.mark.parametrize('policy', ['warn', 'fail'])
 def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy):
@@ -266,3 +285,54 @@ def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy):
     assert text.startswith('Earlier step\n')
     assert all(pins[i].zenodo in text for i in (0, 2))
     assert (pins[1].zenodo in text) == (isinstance(answer, Exception) and not fault)
+
+
+def _selections(doi):
+    """Select one file per dataset from the same record."""
+    return [
+        SimpleNamespace(
+            zenodo=doi, key=name, files=(name,), registry=Mock(return_value={name: digest})
+        )
+        for name, digest in REGISTRY.items()
+    ]
+
+
+@pytest.mark.parametrize('bad_registry', [False, True])
+def test_unanswered_shared_record(monkeypatch, tmp_path, bad_registry):
+    """Retry a shared DOI once per attempt and still check each local registry."""
+    doi = '10.5281/zenodo.5'
+    pins = _selections(doi)
+    if bad_registry:
+        pins[-1].registry.side_effect = ValueError('invalid registry')
+    summary = tmp_path / 'summary'
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
+    monkeypatch.setenv('FWL_UNANSWERED', 'warn')
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+    monkeypatch.setattr(live.time, 'sleep', lambda seconds: None)
+    fetch = Mock(side_effect=requests.Timeout())
+    monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
+    outcome = pytest.raises(AssertionError, match='invalid registry')
+    with outcome if bad_registry else nullcontext():
+        live.test_committed_registries_match_live_zenodo_records()
+    assert fetch.call_args_list == [call(doi)] * TRIES
+    assert summary.read_text().count(doi) == 1
+    assert all(pin.registry.call_count == 1 for pin in pins)
+
+
+@pytest.mark.parametrize('missing', [True, False], ids=['missing', 'wrong_checksum'])
+def test_second_selection_of_one_doi_must_match(monkeypatch, missing):
+    """Check the second subset even when the first subset of the record matched."""
+    doi = '10.5281/zenodo.5'
+    pins = _selections(doi)
+    reply = {'c.dat': REGISTRY['c.dat']}
+    if not missing:
+        reply['d.dat'] = 'md5:' + '0' * 32
+    fetch = Mock(return_value=_reply(5, reply))
+    monkeypatch.setenv('FWL_UNANSWERED', 'warn')
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+    monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
+    with pytest.raises(AssertionError, match=r'd\.dat') as failure:
+        live.test_committed_registries_match_live_zenodo_records()
+    assert doi in str(failure.value)
+    fetch.assert_called_once_with(doi)
+    assert all(pin.registry.call_count == 1 for pin in pins)
