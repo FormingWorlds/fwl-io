@@ -1846,7 +1846,7 @@ def test_mirror_order_alternate_fails(mirrors):
     assert all(path.read_bytes() == mirrors.body for path in paths)
 
 
-@pytest.mark.parametrize('status', [404, 429, 503])
+@pytest.mark.parametrize('status', [404, 429, 501, 503, 505])
 @pytest.mark.parametrize(
     'doi, landing',
     [
@@ -1886,6 +1886,16 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status):
     assert '/api/' in urls[1]
     assert urls[2] == alternate + 'a'
     assert urls[3:] == (urls[:2] if status == 404 else []) + [alternate + 'b']
+
+    waits = []
+    monkeypatch.setattr('time.sleep', waits.append)
+    only = _fetcher(doi, {'c': digest}, tmp_path)
+    urls.clear()
+    with pytest.raises(DownloadError, match="could not obtain 'c' from any mirror"):
+        only.fetch('c')
+    assert waits == ([10, 30, 60] if status in (429, 503) else [])
+    assert len(urls) == 2 * (1 + len(waits))
+    assert urls == urls[:2] * (1 + len(waits))
 
 
 def test_mirror_order_worst_rank(mirrors):

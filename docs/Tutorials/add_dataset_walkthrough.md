@@ -186,7 +186,7 @@ demo.melting_curves: 2 file(s)
 
 In your output, `<FWL_DATA>` is the full path of your `data` directory and `<random name>` is a temporary directory, another one for each file. Each file is downloaded there, compared with its checksum in the registry, and moved into place.
 
-When Zenodo is slow, lines that start with `mirror failed for` and `retrying` come between these lines: the fetch tries each file up to 4 times, and it passes when its last line is `demo.melting_curves: 2 file(s)`. When the fetch prints `no data root configured: set the FWL_DATA environment variable or pass an explicit data_root path`, your shell has no `FWL_DATA`: run the `export` line of step 1 in `fwl-tutorial`, then fetch again.
+If a download fails, you can also see `mirror failed for`. If all servers fail and at least one failure is transient, `retrying` announces another round. The fetch makes up to 4 rounds per file. The last line of a successful run is `demo.melting_curves: 2 file(s)`. When the fetch prints `no data root configured: set the FWL_DATA environment variable or pass an explicit data_root path`, your shell has no `FWL_DATA`: run the `export` line of step 1 in `fwl-tutorial`, then fetch again.
 
 The files are in a directory named for the Zenodo record:
 
