@@ -36,7 +36,9 @@ The process times each attempt, including DOI resolution and the checksum test. 
 2. Slow servers. A verified file of at most 64 KiB that takes at least 5 seconds counts as slow. Larger files have no speed test.
 3. Servers that gave a connection or read timeout, HTTP 429 or any HTTP 5xx response, even for a large file.
 
-A failure during DOI resolution counts against the provider of that DOI. A refused connection or HTTP 408 can trigger a retry without a change of order. Each server keeps its least favourable position relative to the other groups until the process exits. Within each group, ties keep the declared order. If both servers time out, Zenodo comes first again. A forked child inherits the order from its parent.
+A connection or read timeout, HTTP 429 or HTTP 5xx during DOI resolution counts against the provider of that DOI. A refused connection or HTTP 408 can trigger a retry without a change of order.
+
+A server can move down this list but never back up during the same process. Servers in the same group keep their declared order. If both servers time out, Zenodo comes first again. A forked child inherits the order from its parent.
 
 The first successful switch to a preferred server produces a notice such as `Using DataverseNL because Zenodo was slow.` It appears once per pair of servers. Processes that need the same file share its download lock.
 
