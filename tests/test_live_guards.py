@@ -243,7 +243,12 @@ def _reply(number, registry, community=ACCEPTED):
     'answer, fault',
     [
         (requests.Timeout('slow'), None),
+        (requests.ConnectionError('refused'), None),
+        (requests.exceptions.JSONDecodeError('invalid', '<html>', 0), None),
         (_http_error(429), None),
+        (_http_error(400), '400'),
+        (_http_error(501), '501'),
+        (_http_error(505), '505'),
         (_http_error(500), None),
         (REFUSED, None),
         (_reply(2, REGISTRY), None),
@@ -261,7 +266,12 @@ def _reply(number, registry, community=ACCEPTED):
     ],
     ids=[
         'timeout',
+        'refused',
+        'html_body',
         'rate',
+        'bad_request',
+        'unsupported',
+        'version',
         'server',
         'html',
         'good',
@@ -279,7 +289,7 @@ def _reply(number, registry, community=ACCEPTED):
     ],
 )
 @pytest.mark.parametrize('policy', ['warn', 'fail'])
-def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy):
+def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy, capsys):
     """A fault between timeouts fails either run. Both runs list every unanswered DOI."""
     summary = tmp_path / 'summary'
     summary.write_text('Earlier step\n')
@@ -313,13 +323,42 @@ def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy):
         live.test_committed_registries_match_live_zenodo_records()
     if policy == 'fail':
         assert all(pins[i].zenodo in str(error.value) for i in (0, 2))
-    # After an outage, probe each new DOI once until Zenodo sends a record.
+    # After retries fail, try each later DOI once for that class of error.
     recovered = isinstance(answer, dict) and 'files' in answer
-    assert reads == [1] * TRIES + [2] + [3] * (TRIES if recovered else 1)
+    attempts = TRIES if fault == 'certificate' else 1
+    assert reads == [1] * TRIES + [2] * attempts + [3] * (TRIES if recovered else 1)
+    assert ('::warning::' in capsys.readouterr().out) == (policy == 'warn')
     text = summary.read_text()
     assert text.startswith('Earlier step\n')
     assert all(pins[i].zenodo in text for i in (0, 2))
     assert (pins[1].zenodo in text) == (isinstance(answer, Exception) and not fault)
+
+
+@pytest.mark.parametrize('recovers', [False, True])
+def test_certificate_retries_during_an_outage(monkeypatch, recovers):
+    """Retry a new certificate failure once per outage, even after timeouts."""
+    pins = [
+        SimpleNamespace(zenodo=str(i), key=str(i), files=None, registry=REGISTRY.copy)
+        for i in range(3)
+    ]
+    monkeypatch.setenv('FWL_UNANSWERED', 'warn')
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+    monkeypatch.setattr(live.time, 'sleep', lambda seconds: None)
+    replies = [requests.Timeout() for _ in range(TRIES)]
+    if recovers:
+        replies.extend([_certificate_error(), _reply(1, REGISTRY), _reply(2, REGISTRY)])
+    else:
+        replies.extend(_certificate_error() for _ in range(TRIES + 1))
+    fetch = Mock(side_effect=replies)
+    monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
+    outcome = nullcontext() if recovers else pytest.raises(AssertionError, match='certificate')
+    with outcome:
+        live.test_committed_registries_match_live_zenodo_records()
+    assert fetch.call_args_list == [call('0')] * TRIES + [call('1')] * (
+        2 if recovers else TRIES
+    ) + [call('2')]
+    assert not list(fetch.side_effect)
 
 
 def _selections(doi):
