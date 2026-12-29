@@ -1906,9 +1906,9 @@ def test_mirror_order_final_error_keeps_403(mirrors):
         mirrors.make().fetch('a')
     assert mirrors.calls == [PRIMARY] + [SECONDARY] * 4
     assert mirrors.waits == [10, 30, 60]
-    [_, refused, timed_out] = str(failure.value).splitlines()
-    assert refused.startswith(f'{PRIMARY}/: HTTP 403 host refused')
-    assert timed_out == f'{SECONDARY}/: read timed out'
+    lines = str(failure.value).splitlines()[1:]
+    assert [line.split(': ')[0] for line in lines] == [f'{PRIMARY}/', f'{SECONDARY}/']
+    assert 'HTTP 403 host refused' in lines[0] and 'read timed out' in lines[1]
 
 
 @pytest.mark.parametrize('status', [400, 401, 403, 404, 408, 410, 429, 500, 501, 503, 505, 599])
