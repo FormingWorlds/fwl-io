@@ -26,7 +26,8 @@ the data root is never disguised as a download problem.
 
 A transient transport failure (a read or connect timeout, a dropped or reset
 connection, HTTP 408, 429 or a transient 5xx) allows a retry. Each mirror is tried
-once per round, and the whole set is retried on a short backoff schedule when a
+at most once per round. A host that returns HTTP 403 is skipped for this file.
+The other mirrors are retried on a short backoff schedule when a
 round ends with no success and at least one transient failure. A round whose
 failures are all permanent (a 404 or a checksum mismatch) stops the retries at
 once. Every request carries an explicit connect and read timeout, so a stalled
@@ -505,13 +506,14 @@ class Fetcher:
         transient failure on one mirror falls over to the next at once rather
         than waiting out the backoff. When a round ends with no success and at
         least one transient failure, the loop waits ``_RETRY_BACKOFF_S`` and
-        tries the whole set again; a round whose failures are all permanent (a
-        404 or a checksum mismatch on every mirror) stops immediately. Returns
+        tries again, except on hosts that refused this file with HTTP 403.
+        A round with no transient failures stops immediately. Returns
         ``(local_path, mirror)`` on success and raises :class:`DownloadError`
         when no mirror serves the file.
         """
         providers = {url: _provider(url) for url in self.mirrors}
-        errors: list[str] = []
+        errors: dict[str, str] = {}
+        refused: set[str] = set()
         rounds = (0.0, *_RETRY_BACKOFF_S)
         for round_idx, delay in enumerate(rounds):
             if delay:
@@ -523,19 +525,25 @@ class Fetcher:
                     len(rounds),
                 )
                 time.sleep(delay)
-            errors = []
             retriable = False
             for mirror in sorted(self.mirrors, key=lambda url: _rank.get(providers[url], 0)):
                 provider = providers[mirror]
+                if provider in refused:
+                    continue
                 start = time.monotonic()
                 try:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
                 except Exception as exc:  # noqa: BLE001 -- classified for retry, tried per mirror
                     if _unavailable(exc):
                         _rank[provider] = _UNAVAILABLE
-                    errors.append(f'{mirror}: {exc}')
-                    retriable = retriable or is_transient(exc)
-                    log.warning('mirror failed for %s: %s', fname, exc)
+                    if getattr(getattr(exc, 'response', None), 'status_code', None) == 403:
+                        refused.add(provider)
+                        reason = 'HTTP 403 host refused the request. This can be temporary.'
+                    else:
+                        reason = str(exc)
+                        retriable = retriable or is_transient(exc)
+                    errors[mirror] = f'{mirror}: {reason}'
+                    log.warning('mirror failed for %s: %s', fname, reason)
                     continue
                 elapsed = time.monotonic() - start
                 _report_switch(providers[self.mirrors[0]], provider)
@@ -544,7 +552,9 @@ class Fetcher:
                 return got, mirror
             if not retriable:
                 break
-        raise DownloadError(f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors))
+        raise DownloadError(
+            f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors.values())
+        )
 
     def _download(self, fname: str, known_hash: str, target: Path) -> Path:
         staging = self._staging_dir()
