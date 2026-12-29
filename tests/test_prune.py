@@ -3209,3 +3209,44 @@ def test_a_failing_close_does_not_escape_the_lock_probe(tmp_path, monkeypatch):
 
     assert prune_mod._lock_scan(root, lock_dirname=_LOCK_DIRNAME) == (None, ())
     assert closed
+
+
+def test_apply_requires_a_valid_plan(tmp_path, monkeypatch):
+    """A fresh scan cannot authorise a deletion that the original plan refused."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    old = _make_tree(root)['superseded']
+    with FileLock(str(_lock_dir(root) / 'demo.lock')):
+        plan = plan_prune(root)
+        assert plan.lock_problem and not plan.ok
+    assert plan_prune(root).ok
+    result = apply_prune(plan, root)
+    assert result.apply_refusal == plan.lock_problem and old.is_dir()
+
+
+def test_final_scan_and_size_errors(tmp_path, monkeypatch):
+    """Report each unknown size and stop a removal when a directory changes type."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    [candidate] = plan_prune(root).superseded
+    entries = [paths[key] / 'changed' for key in ('superseded', 'referenced')]
+    for entry in entries:
+        entry.touch()
+    walk = os.walk
+
+    def misclassified(*args, **kwargs):
+        """Return a file as a directory in each version."""
+        for parent, directories, files in walk(*args, **kwargs):
+            if 'changed' in files:
+                files.remove('changed')
+                directories.append('changed')
+            yield parent, directories, files
+
+    monkeypatch.setattr(os, 'walk', misclassified)
+    report = plan_prune(root)
+    assert not report.ok and report.summary().count('size unknown') == 2
+    assert all(str(entry) in report.summary() for entry in entries)
+    refusal = _remove_one(candidate, root, referenced=set())
+    assert refusal.state == REFUSED and str(entries[0]) in refusal.detail
+    assert all(entry.exists() for entry in entries)
