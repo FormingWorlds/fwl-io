@@ -2384,6 +2384,35 @@ def test_a_pinned_version_stays_readable(tmp_path, monkeypatch, layout, planned)
     assert target.state == (REMOVED if layout == 'emptied folder' else REFUSED)
 
 
+def test_only_the_folder_of_a_pin_outlives_its_last_version(tmp_path, monkeypatch):
+    """The empty folder of a pin that is not fetched yet stays, that of an orphan goes."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    shutil.rmtree(paths['referenced'])
+
+    report = prune_versions(root, delete=True, include_orphans=True)
+
+    assert [c.state for c in report.candidates] == [REMOVED, REMOVED] and report.ok
+    assert list((root / SUBDIR).iterdir()) == []
+    assert not (root / 'atmos').exists()
+
+
+def test_a_linked_root_without_a_pin_stays_reachable(tmp_path, monkeypatch):
+    """The text of a linked data root protects an orphaned version, also when nothing is pinned."""
+    manifest = tmp_path / 'manifest.toml'
+    manifest.write_text('')
+    _install_manifest(monkeypatch, manifest)
+    old = _stamped_version(tmp_path / 'data', 'a/b', '100')
+    root = tmp_path / 'link'
+    root.symlink_to('data/a/b/r100/../../..', target_is_directory=True)
+
+    report = prune_versions(root, delete=True, include_orphans=True, allow_empty_reference_set=True)
+
+    assert root.is_dir() and old.is_dir()
+    assert [c.state for c in report.candidates] == [REFUSED]
+
+
 @pytest.mark.parametrize('level', ['version', 'subdir'])
 def test_a_pin_behind_a_dangling_link_blocks_deletion(tmp_path, monkeypatch, capsys, level):
     """A pin on a disk that is not mounted is not proof that the version was never fetched."""
