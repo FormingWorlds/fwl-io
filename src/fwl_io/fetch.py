@@ -11,8 +11,8 @@ The fetch order for every file is:
 A fresh interpreter starts in declared order (base URLs, Zenodo, DataverseNL).
 A verified file of at most 64 KiB that takes at least 5 seconds puts its
 provider behind unmarked providers. Larger downloads have no speed test.
-Failed connections, timeouts and HTTP 429 or 5xx put a provider last, unless no
-server could be reached in that round. Ties keep the declared order.
+Failed connections, timeouts and HTTP 429 or 5xx put a provider last, unless a
+round tries 2 or more and reaches none. Ties keep the declared order.
 
 Downloads are performed by pooch, which resolves ``doi:`` URLs for Zenodo
 and Dataverse records natively. Files are never written directly to their
@@ -144,8 +144,8 @@ def _check_doi_status(response: requests.Response, **kwargs) -> None:
 
 
 def _no_connection(exc: Exception) -> bool:
-    """Return whether no connection was made: refused, unreachable, unknown host, timeout, proxy."""
-    # Requests raises a plain ConnectionError for the first three; urllib3 keeps the reason.
+    """Return whether no connection was made; a read timeout does not count."""
+    # A refusal or an unknown or unreachable host is a plain ConnectionError; urllib3 keeps why.
     reason = getattr(exc.args[0] if exc.args else None, 'reason', None)
     return isinstance(reason, NewConnectionError) or isinstance(
         exc, (requests.ConnectTimeout, requests.exceptions.ProxyError)
@@ -521,8 +521,8 @@ class Fetcher:
         least one transient failure, the loop waits ``_RETRY_BACKOFF_S`` and
         tries again, except at addresses that refused this file with HTTP 403.
         A round with no transient failure at a remaining address stops immediately.
-        A round that reached no server changes no rank, since the cause is then
-        most likely the network of this machine. Returns
+        A round that tries 2 or more providers and reaches none changes no rank,
+        since the cause is then most likely the network of this machine. Returns
         ``(local_path, mirror)`` on success and raises :class:`DownloadError`
         when no mirror serves the file.
         """
@@ -541,8 +541,8 @@ class Fetcher:
                 )
                 time.sleep(delay)
             transient: set[str] = set()
-            unreached: set[str] = set()
-            down: dict[str, int] = {}
+            demoted: dict[str, int] = {}
+            reached = False
             for mirror in sorted(self.mirrors, key=lambda url: _rank.get(providers[url], 0)):
                 if mirror in refused:
                     continue
@@ -552,9 +552,8 @@ class Fetcher:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
                 except Exception as exc:  # noqa: BLE001 -- classified for retry, tried per mirror
                     if _unavailable(exc):
-                        down[provider] = _UNAVAILABLE
-                    if _no_connection(exc):
-                        unreached.add(mirror)
+                        demoted[provider] = _UNAVAILABLE
+                    reached = reached or not _no_connection(exc)
                     if getattr(getattr(exc, 'response', None), 'status_code', None) == 403:
                         refused.add(mirror)
                         reason = 'HTTP 403 host refused the request. This can be temporary.'
@@ -566,17 +565,16 @@ class Fetcher:
                     log.warning('mirror failed for %s: %s', fname, reason)
                     continue
                 elapsed = time.monotonic() - start
-                _rank.update(down)
+                _rank.update(demoted)
                 _report_switch(providers[self.mirrors[0]], provider)
                 if elapsed >= _SLOW_SECONDS and Path(got).stat().st_size <= _SMALL_FILE_BYTES:
                     _rank.setdefault(provider, _SLOW)
                 return got, mirror
-            network_down = unreached == set(self.mirrors)
-            if not network_down:
-                _rank.update(down)
+            if reached or len(demoted) == 1:
+                _rank.update(demoted)
             if not transient - refused:
                 break
-        if network_down:
+        if not reached and not refused:
             errors['network'] = _NETWORK_NOTE
         raise DownloadError(
             f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors.values())

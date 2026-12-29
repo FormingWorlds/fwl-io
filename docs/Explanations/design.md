@@ -36,13 +36,13 @@ The process times each attempt, including DOI resolution and the checksum test. 
 2. Slow servers. A verified file of at most 64 KiB that takes at least 5 seconds counts as slow. Larger files have no speed test.
 3. Servers that could not be reached, gave a read timeout, or answered with HTTP 429 or any HTTP 5xx response, even for a large file.
 
-A server is not reached when it refuses the connection, its name or address cannot be found, it stays silent for 10 s, or the proxy fails. The 10 s hold for each address of a host in turn, so a silent host with 3 addresses costs 30 s.
+A server is not reached when it refuses the connection, does not accept it within 10 s, has a name or address that cannot be found, or when the proxy fails. The 10 s hold for each address of a host in turn, so a silent host with 3 addresses costs 30 s.
 
-If a round reaches no server at all, the likely cause is the network of your own machine, so the order stays. If this is the last round, the error ends with `No server could be reached. The network connection of this machine may be down.`
+If a round tries 2 or more servers and reaches none, the likely cause is the network of your own machine, so the order stays. If the last round reaches no server, the error ends with `No server could be reached. The network connection of this machine may be down.`
 
-These failures during DOI resolution count against the provider of that DOI. HTTP 408, or a connection that breaks off later, can trigger a retry without a change of order.
+A failure of point 3 during DOI resolution counts against the provider of that DOI. HTTP 408, or a connection that breaks off later, can trigger a retry without a change of order.
 
-A server can move down this list but never back up during the same process. Servers in the same group keep their declared order. If both servers time out, Zenodo comes first again. A forked child inherits the order from its parent.
+A server can move down this list but never back up during the same process. Servers in the same group keep their declared order. If both servers give a read timeout, Zenodo comes first again. A forked child inherits the order from its parent.
 
 The first successful switch to a preferred server produces a notice such as `Using DataverseNL because Zenodo was slow.` It appears once per pair of servers. Processes that need the same file share its download lock.
 

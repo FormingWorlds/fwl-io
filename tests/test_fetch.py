@@ -2055,7 +2055,7 @@ def _requests_failure(monkeypatch, case):
     """Return the error that requests raises for one kind of dead server, without a network."""
     refused = OSError(errno.ECONNREFUSED, 'Connection refused')
     unreachable = OSError(errno.ENETUNREACH, 'Network is unreachable')
-    v4, v6 = (socket.AF_INET, ('192.0.2.1', 443)), (socket.AF_INET6, ('2001:db8::1', 443, 0, 0))
+    v4, v6 = '192.0.2.1', '2001:db8::1'
     addresses, answers = {
         'refused': ([v4], [refused]),
         'unknown name': (socket.gaierror(8, 'Name or service not known'), []),
@@ -2069,18 +2069,20 @@ def _requests_failure(monkeypatch, case):
         """Give the addresses of the host, or fail as an unknown name does."""
         if isinstance(addresses, Exception):
             raise addresses
-        return [(family, socket.SOCK_STREAM, 6, '', address) for family, address in addresses]
+        # An IPv4 socket for every address, so the test runs on a machine without IPv6.
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, 443)) for ip in addresses]
 
     def connect(self, address):
         """Fail as the next address does."""
         raise answers.pop(0)
 
     proxies = {'https': 'http://proxy.invalid:3128'} if case == 'proxy refused' else None
-    with monkeypatch.context() as patch:
+    with monkeypatch.context() as patch, requests.Session() as session:
+        session.trust_env = False  # a proxy from the environment would hide the error under test
         patch.setattr(socket, 'getaddrinfo', lookup)
         patch.setattr(socket.socket, 'connect', connect)
         with pytest.raises(requests.ConnectionError) as failure:
-            requests.get('https://store.invalid/file', timeout=1, proxies=proxies)
+            session.get('https://store.invalid/file', timeout=1, proxies=proxies)
     assert not answers, 'every address was tried'
     return failure.value
 
@@ -2106,8 +2108,9 @@ def test_mirror_order_silent_server(mirrors):
     with socket.socket() as server:
         server.bind(('127.0.0.1', 0))
         server.listen(1)
-        with pytest.raises(requests.ReadTimeout) as failure:
-            requests.get(f'http://127.0.0.1:{server.getsockname()[1]}/', timeout=0.1)
+        with pytest.raises(requests.ReadTimeout) as failure, requests.Session() as session:
+            session.trust_env = False
+            session.get(f'http://127.0.0.1:{server.getsockname()[1]}/', timeout=0.1)
     mirrors.replies = [(0, failure.value)]
     mirrors.make().fetch_all()
     assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY]
@@ -2125,11 +2128,25 @@ def test_mirror_order_own_network_down(mirrors, monkeypatch, case):
 
 
 def test_mirror_order_own_network_down_keeps_slow(mirrors, monkeypatch):
-    """A slow server is still behind the other one after an outage of our own network."""
+    """A slow server stays behind the other one, also after an outage that ends the fetch."""
     failure = _requests_failure(monkeypatch, 'unreachable')
-    mirrors.replies = [(10, None), (0, failure), (0, failure)]
-    mirrors.make().fetch_all()
-    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY, SECONDARY]
+    mirrors.replies = [(10, None)] + [(0, failure)] * 8
+    fetcher = mirrors.make()
+    fetcher.fetch('a')
+    with pytest.raises(DownloadError):
+        fetcher.fetch('b')
+    fetcher.fetch('b')
+    assert mirrors.calls == [PRIMARY] + [SECONDARY, PRIMARY] * 4 + [SECONDARY]
+
+
+@pytest.mark.parametrize('case', UNREACHED)
+def test_mirror_order_sole_server_not_reached(mirrors, monkeypatch, case):
+    """One dead server alone does not show that the network is down, so it goes last."""
+    mirrors.replies = [(0, _requests_failure(monkeypatch, case))] * 4
+    with pytest.raises(DownloadError, match='may be down'):
+        mirrors.make(zenodo=ZENODO).fetch('a')
+    mirrors.make('next').fetch('b')
+    assert mirrors.calls == [PRIMARY] * 4 + [SECONDARY]
 
 
 @pytest.mark.parametrize('case', UNREACHED)
@@ -2144,16 +2161,23 @@ def test_error_names_the_network(mirrors, monkeypatch, case):
 
 
 @pytest.mark.parametrize(
-    'replies', [['dead', 503], ['dead', b'bad'], ['dead', 403, 'dead'], ['dead', 503, 503, 'dead']]
+    'replies, backoff',
+    [
+        (['dead', 503], []),
+        (['dead', b'bad'], []),
+        (['dead', requests.ReadTimeout()], []),
+        (['dead', 'dead', 'dead', 404], [10]),
+        (['dead', 503, 503, 'dead'], [10]),
+        (['dead', 403, 'dead'], [10]),
+    ],
 )
-def test_error_omits_the_network_after_an_answer(mirrors, monkeypatch, replies):
-    """A server that answered in any round shows that the network works."""
-    backoff = (10.0,) if len(replies) > 2 else ()
+def test_error_omits_the_network_after_an_answer(mirrors, monkeypatch, replies, backoff):
+    """An answer in the last round, or HTTP 403 in any round, shows that the network works."""
     monkeypatch.setattr('fwl_io.fetch._RETRY_BACKOFF_S', backoff)
     dead = _requests_failure(monkeypatch, 'unreachable')
     mirrors.replies = [(0, dead if reply == 'dead' else reply) for reply in replies]
     with pytest.raises(DownloadError) as failure:
         mirrors.make().fetch('a')
-    assert mirrors.waits == list(backoff) and not mirrors.replies
+    assert mirrors.waits == backoff and not mirrors.replies
     assert 'Network is unreachable' in str(failure.value)
     assert NETWORK_NOTE not in str(failure.value)
