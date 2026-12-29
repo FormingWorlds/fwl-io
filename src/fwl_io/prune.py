@@ -55,6 +55,7 @@ from fwl_io.fetch import (
 from fwl_io.fs_guard import (
     _delete_unsupported,
     _dir_size,
+    _file_stat,
     _fs_is_case_insensitive,
     _hop_identities,
     _inside,
@@ -227,7 +228,7 @@ class PruneReport:
         """A short report: one line per version directory plus per-category totals."""
         lines: list[str] = []
         if self.scan_error is not None:
-            lines.append(f'DATA ROOT UNREADABLE, {self.scan_error}')
+            lines.append(f'DATA ROOT UNREADABLE, {self.scan_error}, nothing was deleted.')
         for c in sorted(self.candidates, key=lambda c: c.rel):
             lines.append(c.summary())
         for provider, error in sorted(self.manifest_errors.items()):
@@ -433,7 +434,12 @@ def _scan(
         if scan_error is None:
             scan_error = str(exc)
 
-    for dirpath, dirnames, _ in os.walk(root, followlinks=False, onerror=_capture):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_capture):
+        for name in filenames:
+            try:
+                _file_stat(Path(dirpath) / name)
+            except OSError as exc:
+                _capture(exc)
         keep: list[str] = []
         for name in dirnames:
             child = Path(dirpath) / name
@@ -511,17 +517,23 @@ def _build(root: Path, *, for_delete: bool = False) -> _Build:
             blocked,
             case_insensitive=case_insensitive,
         )
-        if state != REFERENCED and (
-            not _has_matching_stamp(path, rel_parent, case_insensitive=case_insensitive)
-            or _leaf_problem(
-                path, stamp_filename=_STAMP_FILENAME, version_pattern=_VERSION_DIR_PATTERN
-            )
-            is not None
-        ):
-            state = UNRECOGNISED
-        candidates.append(
-            PruneCandidate(path=path, rel=rel.as_posix(), state=state, size=_dir_size(path))
-        )
+        try:
+            if not is_referenced and (
+                not _has_matching_stamp(path, rel_parent, case_insensitive=case_insensitive)
+                or _leaf_problem(
+                    path, stamp_filename=_STAMP_FILENAME, version_pattern=_VERSION_DIR_PATTERN
+                )
+            ):
+                state = UNRECOGNISED
+            size = _dir_size(path)
+        except OSError as exc:
+            size = 0
+            if is_referenced:
+                scan_error = scan_error or f'a referenced version cannot be fully read: {exc}'
+            else:
+                state = UNRECOGNISED
+                scan_error = scan_error or str(exc)
+        candidates.append(PruneCandidate(path=path, rel=rel.as_posix(), state=state, size=size))
     lock_problem, lock_warnings = _lock_scan(root, lock_dirname=_LOCK_DIRNAME, operation='prune')
     symlink_targets: set[Path] = set()
     if for_delete:
@@ -666,9 +678,12 @@ def _remove_checked(
         return _refuse('contains a referenced version; not removed')
     if not _has_matching_stamp(path, rel.parent.as_posix(), case_insensitive=case_insensitive):
         return _refuse('has no matching stamp; not removed')
-    problem = _leaf_problem(
-        path, stamp_filename=_STAMP_FILENAME, version_pattern=_VERSION_DIR_PATTERN
-    )
+    try:
+        problem = _leaf_problem(
+            path, stamp_filename=_STAMP_FILENAME, version_pattern=_VERSION_DIR_PATTERN
+        )
+    except OSError as exc:
+        return _refuse(f'cannot be fully read ({exc}), not removed')
     if problem is not None:
         return _refuse(f'{problem}; not removed')
     if (before.st_dev, before.st_ino) in referenced_link_ids:
@@ -918,6 +933,8 @@ def apply_prune(
         When the data root does not exist.
     """
     root = existing_data_root(data_root)
+    if report.scan_error is not None:
+        return _refused(report, f'the plan used an incomplete scan ({report.scan_error})')
     unsupported = _delete_unsupported()
     if unsupported is not None:
         return _refused(report, unsupported)

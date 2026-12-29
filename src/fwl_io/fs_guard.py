@@ -82,24 +82,42 @@ def _is_directory(path: Path) -> bool:
     return stat.S_ISDIR(st.st_mode)
 
 
-def _dir_size(directory: Path) -> int:
-    """Sum the sizes of the regular files under ``directory``, symlinks excluded.
+def _raise_walk_error(exc: OSError) -> None:
+    """Stop the scan at the first directory that cannot be read."""
+    raise exc
 
-    A symlink is measured as the link, not its target, so a link pointing out
-    of the tree cannot inflate the figure or reach a file a caller would not
-    touch. Anything unreadable is skipped rather than raised: this is a report
-    figure, not a decision anything depends on.
+
+def _file_stat(path: Path) -> os.stat_result:
+    """Check a file entry without following a link.
+
+    Raises
+    ------
+    OSError
+        If the entry disappeared, cannot be checked or is a directory.
+        A failed type lookup can put a directory in the file list of os.walk.
+    """
+    info = os.lstat(path)
+    if stat.S_ISDIR(info.st_mode):
+        raise IsADirectoryError(f'{path} was listed as a file but is a directory')
+    return info
+
+
+def _dir_size(directory: Path) -> int:
+    """Sum regular file sizes in bytes, excluding links.
+
+    Raises
+    ------
+    OSError
+        If the scan cannot account for every entry.
     """
     total = 0
-    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
-        dirnames[:] = [d for d in dirnames if _is_plain_dir(Path(dirpath) / d)]
-        for name in filenames:
-            try:
-                st = os.lstat(Path(dirpath) / name)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode):
-                total += st.st_size
+    for parent, dirs, files in os.walk(directory, followlinks=False, onerror=_raise_walk_error):
+        current = Path(parent)
+        dirs[:] = [d for d in dirs if stat.S_ISDIR(os.lstat(current / d).st_mode)]
+        for name in files:
+            info = _file_stat(current / name)
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
     return total
 
 
@@ -186,36 +204,31 @@ def _leaf_problem(
     not expect), and no subdirectory on another filesystem, which ``rmtree``
     or a move would otherwise empty. Names are checked before descending, and
     anything unreadable fails closed.
+
+    Raises
+    ------
+    OSError
+        If an entry cannot be checked.
     """
-    unreadable = False
-
-    def _fail(_exc: OSError) -> None:
-        nonlocal unreadable
-        unreadable = True
-
-    try:
-        device = os.lstat(path).st_dev
-    except OSError:
-        return 'cannot be fully read'
-    for dirpath, dirnames, filenames in os.walk(path, followlinks=False, onerror=_fail):
+    device = os.lstat(path).st_dev
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False, onerror=_raise_walk_error):
         current = Path(dirpath)
+        for name in filenames:
+            _file_stat(current / name)
         if current != path and stamp_filename in filenames:
             return 'contains a nested stamp'
         if any(version_pattern.fullmatch(d) for d in dirnames):
             return 'contains a nested version'
         keep = []
         for name in dirnames:
-            try:
-                st = os.lstat(current / name)
-            except OSError:
-                return 'cannot be fully read'
+            st = os.lstat(current / name)
             if stat.S_ISLNK(st.st_mode):
                 continue
             if st.st_dev != device:
                 return 'contains a mount point'
             keep.append(name)
         dirnames[:] = keep
-    return 'cannot be fully read' if unreadable else None
+    return None
 
 
 def _missing_access(path: Path) -> str | None:
