@@ -642,8 +642,9 @@ def discover_manifests() -> dict[str, list[Dataset]]:
     Entry points must resolve to a zero-argument callable returning the
     manifest path. A provider whose manifest fails to load, or that conflicts
     with another provider, is skipped and reported by ``fwl-io list`` and
-    ``check_for``, so one broken package cannot break data access for every
-    other model.
+    ``check_for``. A load failure leaves the list of models unknown, so
+    ``fetch_for`` raises ``RuntimeError`` for every model. A conflict affects
+    only models that need data from a provider skipped because of it.
     """
     return _discover_all().found
 

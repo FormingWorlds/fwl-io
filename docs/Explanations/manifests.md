@@ -1,5 +1,7 @@
 # Manifests and registries
 
+The manifest tells fwl-io where to find each dataset and which models need it. The registry lists the files and their checksums.
+
 ## Manifest schema
 
 A manifest is a TOML file with one table per dataset. A table is recognized as a dataset by the presence of the `zenodo` key. A table without `zenodo` is a grouping level when it contains sub-tables, and is rejected otherwise.
@@ -41,7 +43,7 @@ Validation at load time:
 
 A mismatch between the declared and supported schema versions names both numbers. Other errors, such as a table with both `files` and `extract`, need not name the schema.
 
-A manifest that declares `manifest_schema` is checked against it directly, and only the implemented number is accepted. Incrementing the schema is therefore a breaking change for any manifest that declares the old one, which is the intent: the number rises precisely when manifests written for the previous one stop loading, so they should fail at the increment with a message naming both numbers rather than part way through a load with a message about some individual field. A manifest that declares nothing is read on a best-effort basis, as before.
+If you set `manifest_schema`, fwl-io accepts only the version it supports. If you omit the field, fwl-io checks the dataset entries without comparing version numbers.
 
 ## Archive datasets
 
