@@ -11,8 +11,9 @@ zenodo = "10.5281/zenodo.1234567"                        # required, version DOI
 dataverse = "10.34894/ABCDEF"                            # optional mirror DOI
 required_by = ["aragog", "zalmoxis", "spider"]           # models that need it
 extract = "tar"                                          # optional, unpack a single archive
-files = ["eos.h5", "grid/table.dat"]                     # optional, only these files of the record
 ```
+
+For separate files, replace `extract` with a list such as `files = ["eos.h5", "grid/table.dat"]`.
 
 The dotted table key is the dataset location below `FWL_DATA`: the table above resolves into `interior/eos/wolf_bower_2018`, and its files land in the version directory `interior/eos/wolf_bower_2018/r1234567`. The key is the only source of that location, so the declared name and the directory on disk cannot drift apart.
 
@@ -38,7 +39,7 @@ Validation at load time:
 |---|---|---|
 | 1 | 26.7.22 | A dataset's location is derived from its dotted table key; `subdir` is not a field. |
 
-An error raised while reading a manifest names the schema the running code implements, so a mismatch between a manifest and an installed fwl-io can be placed against this table.
+A mismatch between the declared and supported schema versions names both numbers. Other errors, such as a table with both `files` and `extract`, need not name the schema.
 
 A manifest that declares `manifest_schema` is checked against it directly, and only the implemented number is accepted. Incrementing the schema is therefore a breaking change for any manifest that declares the old one, which is the intent: the number rises precisely when manifests written for the previous one stop loading, so they should fail at the increment with a message naming both numbers rather than part way through a load with a message about some individual field. A manifest that declares nothing is read on a best-effort basis, as before.
 
@@ -48,7 +49,9 @@ A deposit packaged as a single archive sets `extract = "tar"` or `"zip"`. Its re
 
 ## Partial datasets
 
-A deposit that holds more than one dataset needs only part of its record. Setting `files = [...]` restricts the dataset to the listed files: `fwl-io sync` writes a registry with only those entries, so a fetch, a check and a mirror handle those files and nothing else. Without `files`, the dataset is the whole record. `fwl-io sync` fails when a listed name is not in the record, and the registry must list exactly the names in `files`, so an edit to one without the other is reported when the manifest is used.
+Use `files` to select part of a record. `fwl-io sync` writes only the selected names and checksums to the registry, which determines what fwl-io fetches and checks. Without `files`, the dataset is the whole record. `fwl-io sync` fails when a listed name is not in the record, and the registry must list exactly the names in `files`, so an edit to one without the other is reported when the manifest is used.
+
+A manual `fwl-io mirror` takes the whole record unless you repeat `--file` for each selected name. In the mirror workflow, enter the names in `files`. The separate `mirror-sync` command combines the selections for a record. If any dataset uses the whole record, `mirror-sync` takes all its files.
 
 ## Registries
 

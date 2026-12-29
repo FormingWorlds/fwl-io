@@ -90,7 +90,7 @@ The root `manifest_schema` names the schema the file is written against. It is o
 
 If the deposit is a single archive that consumers expect unpacked, add `extract = "tar"` or `extract = "zip"`; the archive is downloaded, checksum-verified, and unpacked into the dataset directory. See [Archive datasets](../Explanations/manifests.md#archive-datasets).
 
-If the deposit holds files this dataset does not need, add `files = ["name1", "name2"]` to list the ones it does; without the line the fetch takes every file, the README too. The registry then lists only those, and fetch, check and mirror handle only those. See [Partial datasets](../Explanations/manifests.md#partial-datasets).
+For separate files, use `files = ["name1", "name2"]` to select the files to fetch and check. Omit `extract`. Without `files` the registry covers the whole record, including the README. A manual `fwl-io mirror` takes the whole record unless you repeat `--file` for each selected name. In the mirror workflow, enter the names in `files`. The separate `mirror-sync` command combines the selections for a record. If any dataset uses the whole record, `mirror-sync` takes all its files. See [Partial datasets](../Explanations/manifests.md#partial-datasets).
 
 ## 3. Generate the registry
 
@@ -98,7 +98,7 @@ If the deposit holds files this dataset does not need, add `files = ["name1", "n
 fwl-io sync path/to/manifest.toml
 ```
 
-This queries the Zenodo record and writes a registry file next to the manifest (`interior.eos.wolf_bower_2018.registry.txt`, the dotted key) containing every file name and checksum. The command needs network access and no token; run it in the root of your clone. Commit the manifest change and the registry file together; the checksums are then reviewed like any other change.
+This queries the Zenodo record and writes a registry file next to the manifest (`interior.eos.wolf_bower_2018.registry.txt`, the dotted key) with the name and checksum of each selected file. The command needs network access and no token; run it in the root of your clone. Commit the manifest change and the registry file together; the checksums are then reviewed like any other change.
 
 ## 4. Mirror to Dataverse (optional but encouraged)
 

@@ -16,7 +16,6 @@ Manifest schema, one table per dataset, identified by its ``zenodo`` key::
     dataverse = "10.34894/ABCDEF"           # optional download mirror
     required_by = ["aragog", "zalmoxis", "spider"]
     extract = "tar"                         # optional: unpack a single-archive deposit
-    files = ["eos.dat", "grid.dat"]         # optional: use only these files of the record
 
 The optional root ``manifest_schema`` names the schema the file was written
 against. A manifest that declares one is held to it: only the schema the
@@ -37,10 +36,15 @@ A deposit packaged as one archive declares ``extract = "tar"`` or ``"zip"``; its
 registry lists the archive, and the fetcher downloads and checksum-verifies it,
 then extracts the members into the dataset directory (the archive is not kept).
 
-A deposit that carries more than the dataset needs declares ``files``, a list of
-file names within the record. The registry, and with it fetch, check, relocate
-and the Dataverse mirror, then covers only those files; without ``files`` the
-whole record is the dataset. ``files`` and ``extract`` cannot be combined.
+Use ``files = ["eos.dat", "grid.dat"]`` to select separate files from a
+record. Omit ``extract`` in that case. The registry, fetch, check and
+relocate operations use the selected files or, if the list is absent,
+the whole record.
+
+A manual ``fwl-io mirror`` takes the whole record unless you repeat ``--file`` for
+each selected name. In the mirror workflow, enter the names in ``files``. The
+separate ``mirror-sync`` command combines the selections for a record. If any
+dataset uses the whole record, ``mirror-sync`` takes all its files.
 
 Every dataset requires a Zenodo version DOI: the committed registry is
 generated from the Zenodo record, so Dataverse is a download mirror, not an
