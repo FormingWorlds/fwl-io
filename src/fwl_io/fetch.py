@@ -138,14 +138,14 @@ def _provider(mirror: str) -> str:
 
 
 def _check_doi_status(response: requests.Response, **kwargs) -> None:
-    """Check server errors before pooch parses a DOI metadata response."""
-    if response.status_code == 429 or 500 <= response.status_code < 600:
+    """Close the response and raise for HTTP 408, 429 or 5xx before pooch reads it."""
+    if response.status_code in (408, 429) or 500 <= response.status_code < 600:
         response.close()
         response.raise_for_status()
 
 
 def _unavailable(exc: Exception) -> bool:
-    """Distinguish timeouts and server errors from file errors and retry policy."""
+    """Return whether this failure moves the provider behind slow servers."""
     status = getattr(getattr(exc, 'response', None), 'status_code', None)
     if isinstance(status, int):
         return status == 429 or 500 <= status < 600
