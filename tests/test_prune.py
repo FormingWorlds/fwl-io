@@ -2214,14 +2214,19 @@ def test_an_untestable_lock_file_blocks_with_its_own_reason(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize('inside_candidate', [False, True], ids=['user', 'candidate'])
-def test_unreadable_child_listed_as_a_file(tmp_path, monkeypatch, inside_candidate):
+@pytest.mark.parametrize('denied', [True, False], ids=['denied', 'directory'])
+def test_unreadable_child_listed_as_a_file(tmp_path, monkeypatch, capsys, inside_candidate, denied):
     """A failed directory lookup can put a directory in the file list of os.walk."""
+    from fwl_io.cli import main
+
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
     old = _make_tree(root)['superseded']
     shut = (old if inside_candidate else root / 'my_runs') / 'shut'
     inner = shut / 'inner'
     inner.mkdir(parents=True)
+    ready = plan_prune(root)
+    assert ready.ok and ready.superseded
     walk, lstat = os.walk, os.lstat
     seen = []
 
@@ -2236,20 +2241,58 @@ def test_unreadable_child_listed_as_a_file(tmp_path, monkeypatch, inside_candida
 
     def lookup(path, *args, **kwargs):
         """Deny search permission on the parent of the hidden directory."""
-        if path == inner:
+        if denied and path == inner:
             raise PermissionError(f'Cannot inspect {inner}')
         return lstat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, 'walk', walk_tree)
     monkeypatch.setattr(os, 'lstat', lookup)
-    report = prune_versions(data_root=root, delete=True)
+    plan = plan_prune(root)
     assert seen
+    for report in (plan, apply_prune(ready, data_root=root), prune_versions(root, delete=True)):
+        assert not report.ok and not report.removed
+        assert str(inner) in report.scan_error
+        assert 'nothing was deleted' in report.summary()
     if inside_candidate:
-        assert _states(report)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
-    else:
-        assert report.scan_error is not None
+        assert _states(plan)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
+    for args in ([], ['--delete', '--yes']):
+        assert main(['prune', '--data-root', str(root), *args]) == 1
+        output = capsys.readouterr().out
+        assert str(inner) in output and 'nothing was deleted' in output
     assert (old / _STAMP_FILENAME).is_file()
     assert inner.is_dir()
+
+
+@pytest.mark.parametrize('location', ['user', 'candidate', 'size'])
+def test_file_vanishes_during_prune_scan(tmp_path, monkeypatch, location):
+    """A missing entry invalidates the plan even after the tree settles."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    old = _make_tree(root)['superseded']
+    entry = (root if location == 'user' else old) / 'vanishing'
+    entry.touch()
+    walk = os.walk
+    visits = []
+
+    def disappear(*args, **kwargs):
+        """Remove a file after enumeration but before the caller can inspect it."""
+        for parent, dirs, files in walk(*args, **kwargs):
+            if Path(parent) == entry.parent and entry.name in files:
+                visits.append(parent)
+                if location != 'size' or len(visits) == 2:
+                    entry.unlink()
+            yield parent, dirs, files
+
+    monkeypatch.setattr(os, 'walk', disappear)
+    plan = plan_prune(root)
+    assert visits and not entry.exists()
+    assert not plan.ok and str(entry) in plan.scan_error
+    assert 'No such file' in plan.scan_error
+    assert plan_prune(root).ok
+    result = apply_prune(plan, data_root=root)
+    assert not result.ok and str(entry) in result.apply_refusal
+    assert 'nothing was deleted' in result.summary()
+    assert (old / _STAMP_FILENAME).is_file()
 
 
 def test_an_unsearchable_directory_in_a_user_subtree_is_a_scan_error(tmp_path, monkeypatch):
