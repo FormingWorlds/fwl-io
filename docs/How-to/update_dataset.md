@@ -13,7 +13,7 @@ A dataset is pinned to one version of a Zenodo record and to a committed list of
 | Registry | The file `<dataset key>.registry.txt` beside the manifest, with the name and the checksum of each file. `fwl-io sync` writes it. |
 | Pin | A DOI written in the manifest. The `zenodo` line pins one version of a Zenodo record; the `dataverse` line pins one mirror. |
 | Entry point | The line in the `pyproject.toml` of a package, in the group `fwl_io.manifests`, through which fwl-io finds the manifest of that package once the package is installed. |
-| DataverseNL | The data repository at dataverse.nl that holds the mirrors, the second download source. |
+| DataverseNL | The data repository at dataverse.nl that holds the mirrors, an alternative download source. |
 | Collection | The place on DataverseNL that holds the mirror datasets. For the Proteus Framework its name is `Proteus_Fr`. |
 | Draft | A dataset on DataverseNL that is not published: only people with access to the collection see it. |
 
@@ -93,7 +93,7 @@ zenodo = "10.5281/zenodo.23278603"
 
     The fetch prints `<dataset key>: N file(s)`. The path ends in `r<record-id>` with the id of the new version: each version has its own directory, and the directory of the previous version stays on disk until `fwl-io prune --delete` removes it ([CLI reference](../Reference/cli.md#fwl-io-prune)).
 
-    When Zenodo is slow, the fetch prints lines that start with `mirror failed for` and `retrying`; it tries each file up to 4 times. When `retrying` lines came first and the fetch then prints `could not obtain '<file>' from any mirror`, with one line per source and its error, run it again later. Without `retrying` lines the error is permanent (a 404, or a checksum that is not the one in the registry): run `fwl-io sync` again and compare the registry.
+    When a server is slow, the [download order](../Explanations/design.md#download-order) can change. A failed attempt prints `mirror failed for`. If every source fails and at least one failure is transient, the fetch prints `retrying` before each of up to 3 further rounds. When `retrying` lines came first and the fetch then prints `could not obtain '<file>' from any mirror`, with one line per source and its error, run it again later. For HTTP 401 or 403, check access to the server. A refusal can be temporary. Even an HTML 403 tells you nothing about the pin. For a 404 or checksum mismatch, check the selected files and the record, then run `fwl-io sync` and compare the registry.
 8. Check the files on disk against the registry, when the table of your dataset has a `required_by` line. Use one of the models that the line names:
 
     ```bash
@@ -121,7 +121,7 @@ FAIL <dataset key>: doi:10.34894/EHV2DU does not name Zenodo 10.5281/zenodo.2327
 
 ??? note "What a fetch does with an old mirror pin"
 
-    A fetch with such a pin still downloads from Zenodo first. When Zenodo does not answer, it asks the old mirror, and a file is placed only when its checksum is the one in the registry of the new version. With the pins of the example and Zenodo not reachable, the fetch takes the files in the order of their names:
+    A fetch can try the old mirror before Zenodo. It accepts a file only if its checksum matches the registry of the new version. With the pins of the example and Zenodo not reachable, the fetch takes the files in the order of their names:
 
     - A file that is the same in both versions (`DirEOS2019.tar.gz`) is downloaded from the old mirror and placed.
     - The file that changed (`gases.zip`) is downloaded from the old mirror in each of the 4 attempts that a fetch makes (it waits 10, 30 and 60 s between them), and rejected and deleted each time, because its MD5 is not the one in the registry. The fetch stops there with `could not obtain 'gases.zip' from any mirror` and exits 1.
@@ -129,7 +129,7 @@ FAIL <dataset key>: doi:10.34894/EHV2DU does not name Zenodo 10.5281/zenodo.2327
 
 ## A mirror for my dataset
 
-A mirror is a second download source, used when Zenodo does not answer. The mirror workflow needs only the version DOI of an accepted record ([the rule](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)), so you can ask for a mirror as soon as a maintainer has accepted the version. The usual order is two pull requests: the first with the `zenodo` pin and no `dataverse` line, the second with the `dataverse` pin when the mirror is published. One pull request with both pins is as good when the mirror is published before the review.
+A mirror can supply files when Zenodo is slow or unavailable. The mirror workflow needs only the version DOI of an accepted record ([the rule](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)), so you can ask for a mirror as soon as a maintainer has accepted the version. The usual order is two pull requests: the first with the `zenodo` pin and no `dataverse` line, the second with the `dataverse` pin when the mirror is published. One pull request with both pins is as good when the mirror is published before the review.
 
 ### The dataset owner asks
 

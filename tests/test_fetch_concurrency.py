@@ -93,3 +93,50 @@ def test_concurrent_fetch_downloads_once(counting_server, tmp_path):
         f'got {_CountingHandler.hits} (the per-target lock did not serialise them)'
     )
     assert (tmp_path / SUBDIR / 'alpha.dat').read_bytes() == PAYLOAD
+
+
+def _download_shared(root, barrier, seed):
+    """Record each transport call from two processes that miss the same file."""
+    import hashlib
+    from unittest.mock import patch
+
+    import requests
+
+    def serve(url, output_file, pooch):
+        """Refuse the first provider and serve the second without network access."""
+        if url.endswith('/a'):
+            with (root / 'calls').open('a') as log:
+                print(url, file=log)
+        if 'first.invalid' in url:
+            raise requests.ReadTimeout()
+        Path(output_file).write_bytes(PAYLOAD)
+
+    fetcher = create_fetcher(
+        subdir=SUBDIR,
+        registry=dict.fromkeys(('a', seed), 'sha256:' + hashlib.sha256(PAYLOAD).hexdigest()),
+        base_urls=['https://first.invalid', 'https://second.invalid'],
+        data_root=root,
+    )
+    with patch.object(fetcher, '_downloader', return_value=serve):
+        fetcher.fetch(seed)
+        barrier.wait(timeout=15)
+        assert fetcher.fetch('a').read_bytes() == PAYLOAD
+
+
+@pytest.mark.timeout(60)
+def test_mirror_order_shared_target(tmp_path):
+    """Both processes reuse the same checked file after a timeout on the first source."""
+    context = mp.get_context('spawn')
+    barrier = context.Barrier(2)
+    workers = [
+        context.Process(target=_download_shared, args=(tmp_path, barrier, seed))
+        for seed in ('b', 'c')
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=20)
+        assert worker.exitcode == 0
+    assert (tmp_path / 'calls').read_text().splitlines() == [
+        'https://second.invalid/a',
+    ]
