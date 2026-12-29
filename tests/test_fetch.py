@@ -1772,6 +1772,13 @@ def test_mirror_order_ignores_invalid_file(mirrors, answer):
     assert mirrors.waits == []
 
 
+def test_mirror_order_per_attempt_time(mirrors):
+    """Time spent on a missing file must not count towards the next server's time."""
+    mirrors.replies = [(8, 404), (1, None), (6, None)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY]
+
+
 def test_mirror_order_both_slow(mirrors):
     """Equal ranks retain the declared order without a probe."""
     mirrors.replies = [(20, None)] * 3
@@ -1826,6 +1833,14 @@ def test_mirror_order_direct_urls(mirrors, caplog, alternate):
     assert 'secret' not in notices[0]
 
 
+def test_mirror_order_distinguishes_schemes(mirrors):
+    """A failure on HTTP leaves HTTPS available on the same host and port."""
+    mirrors.replies = [(0, 503)]
+    sources = ['http://a.invalid:8080', 'https://a.invalid:8080']
+    mirrors.make(base_urls=sources).fetch_all()
+    assert mirrors.calls == [*sources, sources[1], sources[1]]
+
+
 def test_mirror_order_stream_timeout(mirrors):
     """Requests can wrap a read timeout while it streams a response body."""
     from urllib3.exceptions import ReadTimeoutError
@@ -1846,7 +1861,7 @@ def test_mirror_order_alternate_fails(mirrors):
     assert all(path.read_bytes() == mirrors.body for path in paths)
 
 
-@pytest.mark.parametrize('status', [404, 429, 501, 503, 505])
+@pytest.mark.parametrize('status', [404, 429, 500, 501, 503, 505])
 @pytest.mark.parametrize(
     'doi, landing',
     [
@@ -1857,6 +1872,7 @@ def test_mirror_order_alternate_fails(mirrors):
 def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status):
     """The real DOI downloader must see an HTTP failure before it parses metadata."""
     urls = []
+    metadata = []
     alternate = 'https://other.invalid/'
 
     def send(self, request, **kwargs):
@@ -1871,6 +1887,7 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status):
         elif '/api/' in request.url:
             response.status_code = status
             response.raw = io.BytesIO(b'{}')
+            metadata.append(response.raw)
         return response
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', send)
@@ -1893,9 +1910,11 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status):
     urls.clear()
     with pytest.raises(DownloadError, match="could not obtain 'c' from any mirror"):
         only.fetch('c')
-    assert waits == ([10, 30, 60] if status in (429, 503) else [])
+    assert waits == ([10, 30, 60] if status in (429, 500, 503) else [])
     assert len(urls) == 2 * (1 + len(waits))
     assert urls == urls[:2] * (1 + len(waits))
+    # The hook closes refused responses and leaves a 404 for the DOI client.
+    assert metadata and all(body.closed == (status != 404) for body in metadata)
 
 
 def test_mirror_order_worst_rank(mirrors):
@@ -1903,6 +1922,14 @@ def test_mirror_order_worst_rank(mirrors):
     mirrors.replies = [(0, 503), (10, None), (0, b'bad'), (10, None)]
     mirrors.make().fetch_all()
     assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, PRIMARY, SECONDARY]
+
+
+def test_mirror_order_failure_after_slow_reply(mirrors):
+    """A 503 ranks the first server below the second even when both are slow."""
+    mirrors.replies = [(6, None), (0, 404), (0, 503), (7, None)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == [10]
 
 
 def test_mirror_order_retry(mirrors):
@@ -1934,13 +1961,15 @@ def test_mirror_order_bad_port(mirrors):
     """An invalid port does not prevent an attempt on the next mirror."""
     mirrors.replies = [(0, ValueError('invalid port'))]
     urls = ['https://a.invalid:bad', 'https://b.invalid']
-    mirrors.make(base_urls=urls).fetch('a')
-    assert mirrors.calls == urls
+    try:
+        mirrors.make(base_urls=urls).fetch('a')
+    finally:
+        assert mirrors.calls == urls
 
 
 def test_mirror_order_dataverse_providers(mirrors):
     """A 503 at another Dataverse installation leaves DataverseNL unmarked."""
     mirrors.replies = [(0, 503), (0, 503), (0, None)]
-    mirrors.make(dataverse='10.7910/DVN/X').fetch('a')
+    mirrors.make(zenodo=ZENODO, dataverse='10.7910/DVN/X').fetch('a')
     mirrors.make('next').fetch('b')
     assert mirrors.calls == [PRIMARY, 'doi:10.7910/DVN/X', PRIMARY, SECONDARY]
