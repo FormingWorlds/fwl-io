@@ -9,9 +9,9 @@ inspecting.
 
 A check therefore never reaches the network, never downloads, and never
 creates or repairs a dataset. It reads the manifest, hashes what is on disk,
-and returns a report. Resolving a path creates the data root when it is
-absent, exactly as every other entry point does; no dataset directory and no
-file is written.
+and returns a report. A model check can create the data root, but creates
+no dataset directories or files. Both ``fwl-io path`` and ``fwl-io cache check``
+require an existing root.
 
 The report is careful about what it did not establish, because a diagnostic
 that overstates its own coverage is worse than none. A manifest that fails to

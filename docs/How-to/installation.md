@@ -1,5 +1,7 @@
 # Installation
 
+Use the regular install to fetch data. For work on the source code, use the editable development install.
+
 ## Regular install
 
 ```bash
@@ -8,7 +10,7 @@ pip install fwl-io
 
 The distribution and the command are named `fwl-io`; the Python import is `fwl_io`, since Python does not allow hyphens in module names.
 
-Requires Python 3.11 or newer. The runtime dependencies are [pooch](https://www.fatiando.org/pooch/) and [requests](https://requests.readthedocs.io/).
+fwl-io requires Python 3.11 or newer. The runtime dependencies are `filelock`, [pooch](https://www.fatiando.org/pooch/) and [requests](https://requests.readthedocs.io/).
 
 ## Development install
 
@@ -21,12 +23,11 @@ pip install -e ".[develop]"
 Run the checks:
 
 ```bash
-pytest -m "unit or smoke"       # fast tier, no network
-pytest                          # full suite; uses a local test server only
+pytest -m "not slow"
 ruff check src tests && ruff format --check src tests
 ```
 
-The test suite never contacts external services; download logic is exercised against a local HTTP server.
+Plain `pytest` includes tests that contact Zenodo. Use `pytest -m "not slow"` to run the tests offline.
 
 ## Documentation build
 

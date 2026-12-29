@@ -16,7 +16,6 @@ Manifest schema, one table per dataset, identified by its ``zenodo`` key::
     dataverse = "10.34894/ABCDEF"           # optional download mirror
     required_by = ["aragog", "zalmoxis", "spider"]
     extract = "tar"                         # optional: unpack a single-archive deposit
-    files = ["eos.dat", "grid.dat"]         # optional: use only these files of the record
 
 The optional root ``manifest_schema`` names the schema the file was written
 against. A manifest that declares one is held to it: only the schema the
@@ -37,10 +36,15 @@ A deposit packaged as one archive declares ``extract = "tar"`` or ``"zip"``; its
 registry lists the archive, and the fetcher downloads and checksum-verifies it,
 then extracts the members into the dataset directory (the archive is not kept).
 
-A deposit that carries more than the dataset needs declares ``files``, a list of
-file names within the record. The registry, and with it fetch, check, relocate
-and the Dataverse mirror, then covers only those files; without ``files`` the
-whole record is the dataset. ``files`` and ``extract`` cannot be combined.
+Use ``files = ["eos.dat", "grid.dat"]`` to select separate files from a
+record. Omit ``extract`` in that case. The registry, fetch, check and
+relocate operations use the selected files or, if the list is absent,
+the whole record.
+
+A manual ``fwl-io mirror`` takes the whole record unless you repeat ``--file`` for
+each selected name. In the mirror workflow, enter the names in ``files``. The
+separate ``mirror-sync`` command combines the selections for a record. If any
+dataset uses the whole record, ``mirror-sync`` takes all its files.
 
 Every dataset requires a Zenodo version DOI: the committed registry is
 generated from the Zenodo record, so Dataverse is a download mirror, not an
@@ -635,11 +639,15 @@ def _discover_all() -> _Discovery:
 def discover_manifests() -> dict[str, list[Dataset]]:
     """Collect datasets from every installed ``fwl_io.manifests`` entry point.
 
-    Entry points must resolve to a zero-argument callable returning the
-    manifest path. A provider whose manifest fails to load, or that conflicts
-    with another provider, is skipped and reported by ``fwl-io list`` and
-    ``check_for``, so one broken package cannot break data access for every
-    other model.
+    Each entry point must supply a callable that takes no arguments and
+    returns the manifest path. Discovery skips providers that fail to load
+    or conflict with another provider.
+    Use ``fwl-io list`` to see all errors or ``check_for`` to see those that
+    affect a given model.
+
+    A load failure leaves the list of models unknown, so ``fetch_for`` raises
+    ``RuntimeError`` for every model. A conflict affects only models that
+    need data from a provider involved in the conflict.
     """
     return _discover_all().found
 

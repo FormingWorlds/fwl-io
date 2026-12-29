@@ -1,16 +1,14 @@
 # Run on clusters
 
-HPC compute nodes usually have no internet access, and many jobs share one data tree. fwl-io is built for that situation.
+Compute nodes on a cluster usually have no internet access, and many jobs share one data tree. fwl-io is built for that situation.
 
 ## Offline mode
-
-Set
 
 ```bash
 export FWL_IO_OFFLINE=1
 ```
 
-and fwl-io forbids all network access: files resolve from the local tree (and the shared cache, below), a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download, a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`, and a command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects. The `OfflineDataError` message names the missing file and the resolved data root. Populate `FWL_DATA` from a login node or a transfer job before submitting.
+`FWL_IO_OFFLINE=1` puts the command line and model fetches in offline mode. A fetch can still use a valid local file or copy it from `FWL_DATA_CACHE`. The Python methods `Fetcher.fetch` and `Fetcher.fetch_all` follow this setting unless you pass `offline=False` to permit a download. In offline mode, a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download, a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`, and a command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects. The command line prints these errors to standard error and returns status 1. The `OfflineDataError` message names the missing file and the resolved data root. Populate `FWL_DATA` from a login node or a transfer job before submitting.
 
 ## Read-only group cache
 
@@ -24,9 +22,15 @@ at a pre-populated, read-only copy of the data tree (a group share). Before any 
 
 ## Concurrent jobs
 
-Many jobs may fetch into one `FWL_DATA` tree concurrently. All writes are staged in `<FWL_DATA>/.fwl-io-staging` on the same filesystem and moved into place with an atomic rename, so a file is either absent or complete and verified; jobs racing on the same file converge on the same verified content. Staging entries left behind by killed jobs are pruned once they are older than a day, the next time any fetcher runs against the tree.
+!!! warning "Shared data folders"
 
-To stop an array job from stampeding the mirrors, each target is also guarded by a per-file inter-process lock under `<FWL_DATA>/.fwl-io-locks`: when many jobs miss the same file at once, one downloads while the rest wait and then reuse the result. The lock is coherent across nodes wherever the shared filesystem supports it (verified on Kapteyn NFS and Hábrók Lustre, which is mounted with `flock`). It is best-effort by design: on a filesystem with no working lock manager, or if a lock holder stalls past `lock_timeout` (five minutes by default), waiters log a warning and fetch unguarded rather than failing or blocking the batch — never worse than having no lock. `.fwl-io-staging` and `.fwl-io-locks` are internal bookkeeping directories; leave them out of `queued`-style completeness checks of the data tree.
+    Never run `fwl-io prune --delete` on a shared data folder because another environment can still need the versions it removes.
+
+Many jobs can fetch into one `FWL_DATA` tree at the same time. fwl-io stages files in `<FWL_DATA>/.fwl-io-staging` on the same filesystem and moves them into place with an atomic rename.
+
+When a fetch needs the staging directory, fwl-io tries to remove entries older than a day. A fetch that finds a valid file in the local tree skips this step.
+
+To stop an array job from stampeding the mirrors, each target is also guarded by a per-file inter-process lock under `<FWL_DATA>/.fwl-io-locks`: when many jobs miss the same file at once, one downloads while the rest wait and then reuse the result. The lock is coherent across nodes wherever the shared filesystem supports it (verified on Kapteyn NFS and Hábrók Lustre, which is mounted with `flock`). It is best-effort by design: on a filesystem with no working lock manager, or if a lock holder stalls past `lock_timeout` (five minutes by default), waiters log a warning and fetch unguarded rather than failing or blocking the batch. `.fwl-io-staging` and `.fwl-io-locks` are internal bookkeeping directories; leave them out of `queued`-style completeness checks of the data tree.
 
 ## Recommended pattern for SLURM campaigns
 

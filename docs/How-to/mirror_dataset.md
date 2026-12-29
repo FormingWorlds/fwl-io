@@ -62,10 +62,13 @@ It accepts only a draft that was never published and whose description names the
 
 ## Mirroring part of a deposit
 
-When the manifest entry sets `files`, mirror the same files so the mirror matches what the dataset fetches. In the workflow, fill **files**; file names in it must not contain spaces. From the command line, pass each name with `--file`:
+When the manifest entry sets `files`, mirror the same files so the mirror matches what the dataset fetches. In the workflow, separate the names in **files** with spaces. Do not put a space inside a file name.
+
+To create a draft locally, export `DATAVERSE_TOKEN` and set `CONTACT_EMAIL` to your contact address. Replace the example names with the files to mirror.
 
 ```bash
-fwl-io mirror 10.5281/zenodo.22776069 --collection Proteus_Fr --file name1 --file name2
+fwl-io mirror 10.5281/zenodo.22776069 --collection Proteus_Fr \
+    --no-publish --contact-email "$CONTACT_EMAIL" --file name1 --file name2
 ```
 
 ## Local dry run
@@ -78,7 +81,7 @@ fwl-io mirror 10.5281/zenodo.15729114 --collection Proteus_Fr --dry-run
 
 This downloads the files and builds the citation metadata, then stops before any Dataverse write, so it needs no token.
 
-A real local run (with or without `--no-publish`) does create a Dataverse dataset, so it needs both a token and a contact email: pass `--contact-email` and set `DATAVERSE_TOKEN`. Only the dry run above is exempt. The GitHub Actions workflow supplies both from the `dataverse` environment secrets, so its runs already satisfy this.
+Set `DATAVERSE_TOKEN` for every local mirror except a dry run. Supply `--contact-email` when you create a dataset, even with `--no-publish`. With `--into` you complete an existing draft and need no contact email. The workflow reads the token and contact address from the `dataverse` environment secrets.
 
 ## The weekly report, the draft and the pin
 
