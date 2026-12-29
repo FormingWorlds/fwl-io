@@ -22,27 +22,23 @@ There is no silent default location: if `FWL_DATA` is unset and no explicit path
 
 ## Fetch data
 
-From Python:
-
-```python
-from fwl_io import create_fetcher, fetch_for
-
-eos = create_fetcher(
-    subdir='interior/eos/mgsio3_demo',
-    zenodo='10.5281/zenodo.1234567',
-    registry='interior.eos.mgsio3_demo.registry.txt',
-)
-path = eos.fetch('density.dat')      # verified, cached, atomic
-paths = fetch_for('mors')            # everything a model requires
-```
-
-From the command line:
+fwl-io includes the manifest and registry for the solar spectra. For a first download, run this command online.
 
 ```bash
-fwl-io list          # datasets from all installed manifests
-fwl-io fetch mors    # fetch everything MORS requires
+fwl-io fetch --key star.spectra.solar
 ```
+
+To fetch the same dataset from Python, use its key.
+
+```python
+from fwl_io.manifest import fetcher_for_key
+
+solar = fetcher_for_key('star.spectra.solar')
+paths = solar.fetch_all()
+```
+
+For a whole model, run `fwl-io list` first. Look for the model name under `required_by` in the installed manifests. For example, `fwl-io fetch zalmoxis` fetches the datasets that list Zalmoxis. If all providers load and no dataset lists the model, `fetch_for(model)` returns `{}` and `fwl-io fetch <model>` exits with status 1.
 
 ## Offline machines
 
-Set `FWL_IO_OFFLINE=1` to forbid all network access: files resolve from the local tree, a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download, a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`, and a command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects. On clusters, point `FWL_DATA_CACHE` at a read-only, pre-populated group share and fwl-io copies from it instead of downloading. See [Run on clusters](How-to/clusters.md).
+`FWL_IO_OFFLINE=1` makes offline mode the default for `Fetcher.fetch` and `Fetcher.fetch_all`. Passing `offline=False` to either method permits a download. In offline mode, a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download, a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`, and a command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects. The command line prints these errors to standard error and returns status 1. On clusters, point `FWL_DATA_CACHE` at a read-only, pre-populated group share and fwl-io copies from it instead of downloading. See [Run on clusters](How-to/clusters.md).

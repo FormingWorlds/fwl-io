@@ -6,7 +6,7 @@ This page states the decisions behind fwl-io and the reasoning for each, so feed
 
 fwl-io provides the machinery (fetching, verification, mirrors, offline mode, the sync tool) and the manifest for datasets shared by several models. Each model ships its own manifest for model-specific data and exposes it through the `fwl_io.manifests` entry-point group.
 
-*Why*: the ecosystem previously carried around six independent download implementations. Centralizing the machinery removes that duplication and makes it testable in one place, while per-model manifests keep data ownership where it belongs: adding data to a model is a PR on that model, never an fwl-io release. A broken manifest in one package is skipped with a warning, so it cannot break data access for the other models.
+*Why*: model authors can add data in their own repository. Discovery skips a provider that fails to load and logs a warning. Since its list of models is unknown, `fetch_for` raises `RuntimeError` for every model in that case.
 
 ## Committed registries instead of live API lookups
 
@@ -52,11 +52,11 @@ The data root comes from an explicit path or the `FWL_DATA` environment variable
 
 ## Offline-first
 
-`FWL_IO_OFFLINE=1` forbids all network access: a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download, a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`, and a command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects. `FWL_DATA_CACHE` provides a read-only, pre-populated group cache consulted before any download; an `OfflineDataError` names the file and the resolved data root.
+`FWL_IO_OFFLINE=1` makes offline mode the default for `Fetcher.fetch` and `Fetcher.fetch_all`. Passing `offline=False` to either method permits a download. In offline mode, a file fetch (`Fetcher.fetch`, `Fetcher.fetch_all`) raises `OfflineDataError` for a missing or corrupt data file instead of a download, a model fetch (`fetch_for`, `fwl-io fetch <model>`) reports each failed dataset in one `RuntimeError`, and a command that needs the network (`sync`, `mirror`, `mirror-publish`, `mirror-sync`, `mirror-pin`, `check-mirrors`, `mirror-status`, `latest`) raises `OfflineModeError` before it connects. The command line prints these errors to standard error and returns status 1. `FWL_DATA_CACHE` provides a read-only, pre-populated group cache consulted before any download; an `OfflineDataError` names the file and the resolved data root.
 
 *Why*: production runs happen on compute nodes without internet. Anything that only works online is not usable for the campaigns this ecosystem runs.
 
-Beside those two there is a third, read-only mode: `fwl-io check` reports whether a tree is complete and matches its registries without downloading anything or writing to it. Offline mode stops at the first thing it cannot serve and online mode repairs what it finds, so neither can answer what a diagnostic asks, which is the state of the whole tree at once.
+`fwl-io check` reports whether a tree is complete and matches its registries without downloading or repairing files. It can create the data root if it is absent.
 
 *Why the report says what it could not establish*: anything that stopped a file being looked at counts against the verdict, so a manifest that failed to load, a dataset whose registry has never been generated, a file that cannot be read, and a model no manifest declares are all faults rather than silence. A dataset whose members carry no digests to check against is reported as `presence only`; that is not a fault, because presence is all the archive-only checksum policy makes checkable, but it is said plainly rather than reported as verification.
 

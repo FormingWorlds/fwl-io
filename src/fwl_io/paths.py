@@ -15,14 +15,16 @@ per-user directory instead of the shared tree). An unset root raises
 tree (for example a group-shared directory on a cluster). It is searched
 before any download is attempted and is never written to.
 
-``FWL_IO_OFFLINE`` disables all network access when set to a truthy value
-(``1``, ``true``, ``yes``, ``on``). In offline mode a file fetch
-(``Fetcher.fetch``, ``Fetcher.fetch_all``) raises ``OfflineDataError`` for a
+The values ``1``, ``true``, ``yes`` and ``on`` enable offline mode.
+``FWL_IO_OFFLINE=1`` makes offline mode the default for ``Fetcher.fetch`` and ``Fetcher.fetch_all``.
+Passing ``offline=False`` to either method permits a download. In offline mode, a file
+fetch (``Fetcher.fetch``, ``Fetcher.fetch_all``) raises ``OfflineDataError`` for a
 missing or corrupt data file instead of a download, a model fetch (``fetch_for``,
-``fwl-io fetch <model>``) reports each failed dataset in one ``RuntimeError``,
-and a command that needs the network (sync, mirror, mirror-publish, mirror-sync, mirror-pin,
-check-mirrors, mirror-status, latest) raises :class:`OfflineModeError` before
-it connects.
+``fwl-io fetch <model>``) reports each failed dataset in one ``RuntimeError``, and a
+command that needs the network (``sync``, ``mirror``, ``mirror-publish``,
+``mirror-sync``, ``mirror-pin``, ``check-mirrors``, ``mirror-status``, ``latest``)
+raises ``OfflineModeError`` before it connects. The command line prints these
+errors to standard error and returns status 1.
 """
 
 from __future__ import annotations
