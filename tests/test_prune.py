@@ -841,22 +841,23 @@ def test_a_superseded_dir_containing_a_nested_version_dir_is_unrecognised(tmp_pa
     assert dirs['superseded'].is_dir()
 
 
-def test_remove_one_refuses_a_candidate_containing_a_nested_version_or_stamp(tmp_path):
+@pytest.mark.parametrize('kind', ['version', 'stamp'])
+def test_remove_one_refuses_a_candidate_containing_a_nested_version_or_stamp(tmp_path, kind):
     """The delete step re-checks for nested content rather than trusting the plan's state."""
     root = tmp_path / 'data'
     version = root / SUBDIR / f'r{OLD_RECID}'
     version.mkdir(parents=True)
     (version / 'data.dat').write_bytes(_SUPERSEDED_BYTES)
     _write_stamp(version, OLD_RECID, SUBDIR)
-    nested = version / 'r19000000'
+    nested = version / ('r19000000' if kind == 'version' else 'inner')
     nested.mkdir()
-    (nested / 'data.dat').write_bytes(b'nested\n')
+    (nested / ('data.dat' if kind == 'version' else _STAMP_FILENAME)).write_bytes(b'nested\n')
     candidate = PruneCandidate(path=version, rel=f'{SUBDIR}/r{OLD_RECID}', state=SUPERSEDED)
 
     result = _remove_one(candidate, root, referenced=set())
 
     assert result.state == REFUSED
-    assert result.detail == 'contains a nested version; not removed'
+    assert result.detail == f'contains a nested {kind}; not removed'
     assert version.is_dir() and nested.is_dir()
 
 
@@ -2324,7 +2325,7 @@ def test_complete_scan_control(tmp_path, monkeypatch, capsys, layout):
         (root / 'runs').mkdir()
         (root / 'runs' / 'data').symlink_to(root / 'atmos', target_is_directory=True)
     assert main(['prune', '--data-root', str(root)]) == 0
-    assert paths['superseded'].is_dir()
+    assert prune_versions(root).ok and paths['superseded'].is_dir()
     assert main(['prune', '--data-root', str(root), '--delete', '--yes']) == 0
     assert '1 removed' in capsys.readouterr().out
     assert not paths['superseded'].exists()
@@ -2370,6 +2371,28 @@ def test_the_dry_run_and_the_deletion_name_the_same_fault(tmp_path, monkeypatch,
     if fault == 'two faults':
         assert str(root / 'runs' / 'loop') in plan.scan_error
         assert 'referenced kept' not in plan.summary()
+
+
+@pytest.mark.parametrize('last_first', [False, True])
+def test_the_first_unreadable_version_is_named(tmp_path, monkeypatch, last_first):
+    """A later unreadable version, pinned or not, does not replace the first fault."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    for key in ('superseded', 'referenced'):
+        (paths[key] / 'loop').symlink_to('loop')
+    walk = os.walk
+
+    def ordered(*args, **kwargs):
+        """List the directories in a fixed order on every filesystem."""
+        for parent, directories, files in walk(*args, **kwargs):
+            directories.sort(reverse=last_first)
+            yield parent, directories, files
+
+    monkeypatch.setattr(os, 'walk', ordered)
+    first = paths['referenced' if last_first else 'superseded']
+    for report in (plan_prune(root), prune_versions(root, delete=True)):
+        assert str(first / 'loop') in report.scan_error and not report.removed
 
 
 def test_a_referenced_link_to_a_shared_directory_blocks_deletion(tmp_path, monkeypatch):
