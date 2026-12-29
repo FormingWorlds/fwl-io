@@ -172,6 +172,17 @@ def test_mirror_fallback_when_first_mirror_dead(sample_files, tmp_path, dead_url
     assert fetcher.fetch('beta.dat').is_file()
 
 
+def test_dead_mirror_costs_one_attempt(sample_files, tmp_path, dead_url, caplog):
+    """The real downloader asks a server with a closed port once for all files."""
+    base_url, registry = sample_files
+    fetcher = create_fetcher(
+        subdir=SUBDIR, registry=registry, base_urls=[dead_url, base_url], data_root=tmp_path
+    )
+    paths = fetcher.fetch_all()
+    assert len(paths) > 1 and all(path.is_file() for path in paths)
+    assert caplog.text.count('mirror failed for') == 1
+
+
 def test_all_mirrors_dead_raises_download_error(sample_files, tmp_path, dead_url, monkeypatch):
     # A refused connection is transient, so the sole mirror would otherwise be
     # retried on the full production schedule; blank it to keep the test fast.
@@ -2072,10 +2083,7 @@ def _requests_failure(monkeypatch, case):
         # An IPv4 socket for every address, so the test runs on a machine without IPv6.
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, 443)) for ip in addresses]
 
-    def connect(self, address):
-        """Fail as the next address does."""
-        raise answers.pop(0)
-
+    connect = Mock(side_effect=answers)
     proxies = {'https': 'http://proxy.invalid:3128'} if case == 'proxy refused' else None
     with monkeypatch.context() as patch, requests.Session() as session:
         session.trust_env = False  # a proxy from the environment would hide the error under test
@@ -2083,7 +2091,7 @@ def _requests_failure(monkeypatch, case):
         patch.setattr(socket.socket, 'connect', connect)
         with pytest.raises(requests.ConnectionError) as failure:
             session.get('https://store.invalid/file', timeout=1, proxies=proxies)
-    assert not answers, 'every address was tried'
+    assert connect.call_count == len(answers), 'every address was tried'
     return failure.value
 
 
@@ -2114,6 +2122,10 @@ def test_mirror_order_silent_server(mirrors):
     mirrors.replies = [(0, failure.value)]
     mirrors.make().fetch_all()
     assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY]
+    mirrors.replies = [(0, failure.value)] * 8
+    with pytest.raises(DownloadError) as error:
+        mirrors.make('next').fetch('a')
+    assert NETWORK_NOTE not in str(error.value), 'the server accepted the connection'
 
 
 @pytest.mark.parametrize('case', UNREACHED)
@@ -2149,13 +2161,60 @@ def test_mirror_order_sole_server_not_reached(mirrors, monkeypatch, case):
     assert mirrors.calls == [PRIMARY] * 4 + [SECONDARY]
 
 
+def test_mirror_order_two_addresses_of_one_server(mirrors, monkeypatch):
+    """Two dead addresses of one server count as one server, so it goes last."""
+    monkeypatch.setattr('fwl_io.fetch._RETRY_BACKOFF_S', ())
+    mirrors.replies = [(0, _requests_failure(monkeypatch, 'refused'))] * 2
+    with pytest.raises(DownloadError):
+        mirrors.make(base_urls=[f'{HOST}/a', f'{HOST}/b']).fetch('a')
+    mirrors.make('next', base_urls=[f'{HOST}/c', 'https://b.invalid']).fetch('b')
+    assert mirrors.calls == [f'{HOST}/a', f'{HOST}/b', 'https://b.invalid']
+
+
+def test_mirror_order_only_remaining_server_not_reached(mirrors, monkeypatch):
+    """After HTTP 403 only one server is left in the round; unreached, it goes last."""
+    mirrors.replies = [(0, 403), (0, 408), (0, _requests_failure(monkeypatch, 'refused'))]
+    mirrors.make().fetch('a')
+    mirrors.make('next', base_urls=[SECONDARY, PRIMARY]).fetch('b')
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY, PRIMARY]
+
+
+@pytest.mark.parametrize(
+    'replies, calls',
+    [
+        (['dead', 503, 'dead'], [PRIMARY, SECONDARY] * 2 + [SECONDARY] * 2),
+        (
+            ['dead', None, 429, 'dead', 'dead'],
+            [PRIMARY, SECONDARY, SECONDARY, PRIMARY, PRIMARY, SECONDARY, SECONDARY],
+        ),
+    ],
+)
+def test_mirror_order_dead_server_after_a_busy_one(mirrors, monkeypatch, replies, calls):
+    """One busy reply of the good server does not put the dead server first for good."""
+    dead = _requests_failure(monkeypatch, 'unreachable')
+    mirrors.replies = [(0, dead if reply == 'dead' else reply) for reply in replies]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == calls
+    assert mirrors.waits == [10]
+
+
+def test_error_with_one_address_twice(mirrors, monkeypatch):
+    """The second attempt at the same address reached the server, so the network works."""
+    monkeypatch.setattr('fwl_io.fetch._RETRY_BACKOFF_S', ())
+    mirrors.replies = [(0, _requests_failure(monkeypatch, 'unreachable')), (0, 503)]
+    with pytest.raises(DownloadError) as failure:
+        mirrors.make(base_urls=[f'{HOST}/a'] * 2).fetch('a')
+    assert mirrors.calls == [f'{HOST}/a'] * 2
+    assert NETWORK_NOTE not in str(failure.value)
+
+
 @pytest.mark.parametrize('case', UNREACHED)
 def test_error_names_the_network(mirrors, monkeypatch, case):
     """The error names the network when the last round reached no server."""
     mirrors.replies = [(0, 503)] + [(0, _requests_failure(monkeypatch, case))] * 7
     with pytest.raises(DownloadError) as failure:
         mirrors.make().fetch('a')
-    assert mirrors.calls == [PRIMARY, SECONDARY] + [PRIMARY, SECONDARY] * 3
+    assert mirrors.calls == [PRIMARY, SECONDARY] * 4
     assert mirrors.waits == [10, 30, 60]
     assert str(failure.value).splitlines()[-1] == NETWORK_NOTE
 
