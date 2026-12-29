@@ -2213,6 +2213,141 @@ def test_an_untestable_lock_file_blocks_with_its_own_reason(tmp_path, monkeypatc
         os.chmod(lock, stat.S_IRWXU)
 
 
+@pytest.mark.parametrize('scan', ['root', 'leaf', 'size', 'reference'])
+@pytest.mark.parametrize('fault', ['folder', 'entry', 'mislisted', 'gone', 'outside', 'loop'])
+def test_incomplete_scan_table(tmp_path, monkeypatch, capsys, scan, fault):
+    """Every incomplete scan must name the entry and leave both old versions intact."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    old = paths['superseded']
+    other = _stamped_version(root, SUBDIR, '14000000')
+    ready = plan_prune(root)
+    assert ready.ok and len(ready.superseded) == 2
+
+    tree = root / 'runs'
+    if scan == 'reference':
+        tree = tmp_path / 'store'
+        paths['referenced'].rename(tree)
+        paths['referenced'].symlink_to(tree, target_is_directory=True)
+    elif scan == 'size':
+        # An unstamped version has a size scan but no leaf check.
+        tree = root / 'r999'
+    elif scan == 'leaf':
+        tree = old
+    folder = tree / 'sub'
+    folder.mkdir(parents=True)
+    entry = folder / 'sample'
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    if fault == 'outside':
+        entry.symlink_to(outside, target_is_directory=True)
+    elif fault == 'loop':
+        entry.symlink_to(entry.name)
+    elif fault == 'mislisted':
+        entry.mkdir()
+        (entry / 'needed').symlink_to(old / 'data.dat')
+    else:
+        entry.touch()
+    walk, lstat = os.walk, os.lstat
+    seen = []
+
+    def interrupted(top, *args, **kwargs):
+        """Model a failed directory read or an unreliable directory entry type."""
+        assert Path(top) != outside
+        for parent, directories, files in walk(top, *args, **kwargs):
+            assert Path(parent) != outside
+            if Path(parent) == folder:
+                seen.append(parent)
+                if fault == 'folder':
+                    kwargs['onerror'](PermissionError(13, 'Access denied', str(folder)))
+                    return
+                if fault == 'mislisted':
+                    directories.remove(entry.name)
+                    files.append(entry.name)
+            yield parent, directories, files
+
+    def lookup(path, *args, **kwargs):
+        """Fail the lookup after enumeration."""
+        if path == entry and fault == 'entry':
+            raise PermissionError(13, 'Access denied', str(entry))
+        if path == entry and fault == 'gone':
+            raise FileNotFoundError(2, 'No such file', str(entry))
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'walk', interrupted)
+    monkeypatch.setattr(os, 'lstat', lookup)
+    failed = str(folder if fault == 'folder' else entry)
+    for args in ([], ['--delete', '--yes']):
+        seen.clear()
+        code = main(['prune', '--data-root', str(root), *args])
+        output = capsys.readouterr().out
+        assert seen and code == 1
+        assert failed in output and 'incomplete scan' in output and 'nothing was deleted' in output
+    for report in (plan_prune(root), apply_prune(ready, root), prune_versions(root, delete=True)):
+        assert not report.ok and not report.removed and failed in report.scan_error
+        if scan == 'leaf':
+            assert _states(report)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
+    for target in (old, other):
+        assert (target / 'data.dat').is_file() and (target / _STAMP_FILENAME).is_file()
+
+
+def test_complete_scan_control(tmp_path, monkeypatch, capsys):
+    """The same command deletes the unused version after a complete scan."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    assert main(['prune', '--data-root', str(root), '--delete', '--yes']) == 0
+    assert '1 removed' in capsys.readouterr().out
+    assert not paths['superseded'].exists() and paths['referenced'].is_dir()
+
+
+def test_only_the_complete_scan_walks_the_tree():
+    """The four decisions share one walk with the same error handling."""
+    import inspect
+
+    from fwl_io import fs_guard, prune
+
+    assert 'os.walk(' not in inspect.getsource(prune)
+    assert inspect.getsource(fs_guard).count('os.walk(') == 1
+    assert 'os.walk(' in inspect.getsource(fs_guard._checked_tree)
+
+
+def test_unreadable_external_pin(tmp_path, monkeypatch):
+    """An inaccessible pin can contain a link to a superseded directory."""
+    _skip_if_root()
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    store = tmp_path / 'external' / 'store'
+    store.parent.mkdir()
+    paths['referenced'].rename(store)
+    paths['referenced'].symlink_to(store, target_is_directory=True)
+    link = store / 'needed'
+    link.symlink_to(paths['superseded'] / 'data.dat')
+    store.parent.chmod(0)
+    try:
+        report = prune_versions(root, delete=True)
+    finally:
+        store.parent.chmod(stat.S_IRWXU)
+    assert not report.ok and str(store) in report.scan_error
+    assert not report.removed and link.is_file()
+
+
+def test_scan_rejects_a_link_as_its_start(tmp_path):
+    """A link in place of a directory must not expose the target to a walk."""
+    from fwl_io.fs_guard import _dir_size
+
+    link = tmp_path / 'version'
+    link.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(OSError, match='incomplete scan'):
+        _dir_size(link)
+
+
 @pytest.mark.parametrize('inside_candidate', [False, True], ids=['user', 'candidate'])
 @pytest.mark.parametrize('denied', [True, False], ids=['denied', 'directory'])
 def test_unreadable_child_listed_as_a_file(tmp_path, monkeypatch, capsys, inside_candidate, denied):
