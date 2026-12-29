@@ -18,9 +18,11 @@ pip install -e ".[develop]"
 ## Before opening a PR
 
 ```bash
-pytest                                          # full suite, no network needed
+pytest -m "not slow"
 ruff check src tests && ruff format --check src tests
 ```
+
+Plain `pytest` includes tests that contact Zenodo. The command above excludes them.
 
 - Keep tests offline: exercise download paths against a local HTTP server (see `tests/conftest.py`), never against live services in the PR tier.
 - Use the tiered pytest markers (`unit`, `smoke`, `integration`, `slow`).

@@ -21,12 +21,11 @@ pip install -e ".[develop]"
 Run the checks:
 
 ```bash
-pytest -m "unit or smoke"       # fast tier, no network
-pytest                          # full suite; uses a local test server only
+pytest -m "not slow"
 ruff check src tests && ruff format --check src tests
 ```
 
-The test suite never contacts external services; download logic is exercised against a local HTTP server.
+Plain `pytest` includes tests that contact Zenodo. Use `pytest -m "not slow"` to run the tests offline.
 
 ## Documentation build
 
