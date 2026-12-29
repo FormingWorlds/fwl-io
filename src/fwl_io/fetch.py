@@ -11,7 +11,8 @@ The fetch order for every file is:
 A fresh interpreter starts in declared order (base URLs, Zenodo, DataverseNL).
 A verified file of at most 64 KiB that takes at least 5 seconds puts its
 provider behind unmarked providers. Larger downloads have no speed test.
-Timeouts and HTTP 429 or 5xx put a provider last. Ties keep the declared order.
+Failed connections, timeouts and HTTP 429 or 5xx put a provider last, unless no
+server could be reached in that round. Ties keep the declared order.
 
 Downloads are performed by pooch, which resolves ``doi:`` URLs for Zenodo
 and Dataverse records natively. Files are never written directly to their
@@ -76,7 +77,7 @@ from urllib.parse import urlsplit
 import pooch
 import requests
 from filelock import FileLock, Timeout
-from urllib3.exceptions import ReadTimeoutError
+from urllib3.exceptions import NewConnectionError, ReadTimeoutError
 
 from fwl_io.archive import ARCHIVE_KINDS, extract_archive
 from fwl_io.doi import zenodo_record_id
@@ -107,11 +108,12 @@ _RESERVED_DIRNAMES = frozenset({_LOCK_DIRNAME, _STAGING_DIRNAME})
 # was transient. The status rules are in transient.is_transient_status.
 _RETRY_BACKOFF_S: tuple[float, ...] = (10.0, 30.0, 60.0)
 
-# Explicit (connect, read) timeout handed to pooch's downloaders, so a mirror
-# that will not connect fails fast and a stalled transfer fails in bounded time,
-# instead of inheriting pooch's scalar default. Applied to the DOI and
-# direct-URL paths alike.
+# Explicit (connect, read) timeout for pooch's downloaders, on DOI and direct URLs alike.
+# The connect limit holds for each address of a host, tried in turn: a silent host
+# with 3 IPv4 addresses costs 30 s. Nothing below this module repeats a request.
 _DOWNLOAD_TIMEOUT_S: tuple[float, float] = (10.0, 60.0)
+
+_NETWORK_NOTE = 'No server could be reached. The network connection of this machine may be down.'
 
 _SLOW_SECONDS = 5.0
 _SMALL_FILE_BYTES = 64 * 1024
@@ -141,14 +143,25 @@ def _check_doi_status(response: requests.Response, **kwargs) -> None:
         response.raise_for_status()
 
 
+def _no_connection(exc: Exception) -> bool:
+    """Return whether no connection was made: refused, unreachable, unknown host, timeout, proxy."""
+    # Requests raises a plain ConnectionError for the first three; urllib3 keeps the reason.
+    reason = getattr(exc.args[0] if exc.args else None, 'reason', None)
+    return isinstance(reason, NewConnectionError) or isinstance(
+        exc, (requests.ConnectTimeout, requests.exceptions.ProxyError)
+    )
+
+
 def _unavailable(exc: Exception) -> bool:
     """Return whether this failure moves the provider behind slow servers."""
     status = getattr(getattr(exc, 'response', None), 'status_code', None)
     if isinstance(status, int):
         return status == 429 or 500 <= status < 600
+    if _no_connection(exc) or isinstance(exc, (requests.Timeout, TimeoutError)):
+        return True
     # Requests wraps a timeout during a streamed read in ConnectionError.
-    return isinstance(exc, (requests.Timeout, TimeoutError)) or (
-        isinstance(exc, requests.ConnectionError) and isinstance(exc.__context__, ReadTimeoutError)
+    return isinstance(exc, requests.ConnectionError) and isinstance(
+        exc.__context__, ReadTimeoutError
     )
 
 
@@ -507,7 +520,9 @@ class Fetcher:
         than waiting out the backoff. When a round ends with no success and at
         least one transient failure, the loop waits ``_RETRY_BACKOFF_S`` and
         tries again, except at addresses that refused this file with HTTP 403.
-        A round with no transient failure at a remaining address stops immediately. Returns
+        A round with no transient failure at a remaining address stops immediately.
+        A round that reached no server changes no rank, since the cause is then
+        most likely the network of this machine. Returns
         ``(local_path, mirror)`` on success and raises :class:`DownloadError`
         when no mirror serves the file.
         """
@@ -526,6 +541,8 @@ class Fetcher:
                 )
                 time.sleep(delay)
             transient: set[str] = set()
+            unreached: set[str] = set()
+            down: dict[str, int] = {}
             for mirror in sorted(self.mirrors, key=lambda url: _rank.get(providers[url], 0)):
                 if mirror in refused:
                     continue
@@ -535,7 +552,9 @@ class Fetcher:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
                 except Exception as exc:  # noqa: BLE001 -- classified for retry, tried per mirror
                     if _unavailable(exc):
-                        _rank[provider] = _UNAVAILABLE
+                        down[provider] = _UNAVAILABLE
+                    if _no_connection(exc):
+                        unreached.add(mirror)
                     if getattr(getattr(exc, 'response', None), 'status_code', None) == 403:
                         refused.add(mirror)
                         reason = 'HTTP 403 host refused the request. This can be temporary.'
@@ -547,12 +566,18 @@ class Fetcher:
                     log.warning('mirror failed for %s: %s', fname, reason)
                     continue
                 elapsed = time.monotonic() - start
+                _rank.update(down)
                 _report_switch(providers[self.mirrors[0]], provider)
                 if elapsed >= _SLOW_SECONDS and Path(got).stat().st_size <= _SMALL_FILE_BYTES:
                     _rank.setdefault(provider, _SLOW)
                 return got, mirror
+            network_down = unreached == set(self.mirrors)
+            if not network_down:
+                _rank.update(down)
             if not transient - refused:
                 break
+        if network_down:
+            errors['network'] = _NETWORK_NOTE
         raise DownloadError(
             f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors.values())
         )
