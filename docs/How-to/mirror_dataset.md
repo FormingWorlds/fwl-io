@@ -62,7 +62,7 @@ It accepts only a draft that was never published and whose description names the
 
 ## Mirroring part of a deposit
 
-When the manifest entry sets `files`, mirror the same files so the mirror matches what the dataset fetches. In the workflow, enter the names without spaces in **files**.
+When the manifest entry sets `files`, mirror the same files so the mirror matches what the dataset fetches. In the workflow, separate the names in **files** with spaces. Do not put a space inside a file name.
 
 To create a draft locally, export `DATAVERSE_TOKEN` and set `CONTACT_EMAIL` to your contact address. Replace the example names with the files to mirror.
 

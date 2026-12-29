@@ -84,13 +84,17 @@ zenodo = "10.5281/zenodo.1234567"
 required_by = ["aragog", "zalmoxis", "spider"]
 ```
 
-The root `manifest_schema` names the schema the file is written against. It is optional and worth declaring: it lets fwl-io tell a manifest written for a different schema from a misspelt field, so a load failure names the one that applies instead of offering both. Declaring it also means the manifest has to be updated when the schema number rises, which is the point, since that is when manifests written for the previous number stop loading. The current schema is in the [schema versions](../Explanations/manifests.md#schema-versions) table.
+The optional `manifest_schema` at the root must match the [schema version](../Explanations/manifests.md#schema-versions) that fwl-io supports.
 
 `name` is a label that `fwl-io list` prints below the key. The dotted key is the location below `FWL_DATA`, so this dataset lands in `interior/eos/wolf_bower_2018/r<record-id>`, the version directory named for its Zenodo record. Choose the key to follow the [target layout](../Explanations/manifests.md#the-fwl_data-layout), using only letters, digits, `_` and `-` per segment, each starting with a letter, digit or `_`. `required_by` lists the models whose `fwl-io fetch <model>` should include this dataset.
 
 If the deposit is a single archive that consumers expect unpacked, add `extract = "tar"` or `extract = "zip"`; the archive is downloaded, checksum-verified, and unpacked into the dataset directory. See [Archive datasets](../Explanations/manifests.md#archive-datasets).
 
-For separate files, use `files = ["name1", "name2"]` to select the files to fetch and check. Omit `extract`. Without `files` the registry covers the whole record, including the README. A manual `fwl-io mirror` takes the whole record unless you repeat `--file` for each selected name. In the mirror workflow, enter the names in `files`. The separate `mirror-sync` command combines the selections for a record. If any dataset uses the whole record, `mirror-sync` takes all its files. See [Partial datasets](../Explanations/manifests.md#partial-datasets).
+For separate files, use `files = ["name1", "name2"]` to select the files to fetch and check. Omit `extract`. Without `files` the registry covers the whole record, including the README.
+
+A manual `fwl-io mirror` takes the whole record unless you repeat `--file` for each selected name. In the [mirror workflow](mirror_dataset.md#mirroring-part-of-a-deposit), separate the names in `files` with spaces.
+
+The separate `mirror-sync` command combines the selections for a record. If any dataset uses the whole record, `mirror-sync` takes all its files. See [Partial datasets](../Explanations/manifests.md#partial-datasets).
 
 ## 3. Generate the registry
 
