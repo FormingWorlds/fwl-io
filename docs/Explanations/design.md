@@ -36,11 +36,11 @@ The process times each attempt, including DOI resolution and the checksum test. 
 2. Slow servers. A verified file of at most 64 KiB that takes at least 5 seconds counts as slow. Larger files have no speed test.
 3. Servers that could not be reached, gave a read timeout, or answered with HTTP 429 or any HTTP 5xx response, even for a large file.
 
-A server counts as not reached when it refuses the connection, when its name or address is unknown or unreachable, when it does not answer within 10 s, or when the proxy fails. A host can have several addresses. They are tried in turn, each with its own 10 s, so a silent host with 3 addresses costs 30 s for one file.
+A server is not reached when it refuses the connection, its name or address cannot be found, it stays silent for 10 s, or the proxy fails. The 10 s hold for each address of a host in turn, so a silent host with 3 addresses costs 30 s.
 
-If a round reaches no server at all, the network of your own machine is the likely cause. That round changes no order. If the last round also reaches none, the error ends with `No server could be reached. The network connection of this machine may be down.`
+If a round reaches no server at all, the likely cause is the network of your own machine, so the order stays. If this is the last round, the error ends with `No server could be reached. The network connection of this machine may be down.`
 
-The same failures during DOI resolution count against the provider of that DOI, also when its files lie on another host. A connection that breaks off after it was made, or HTTP 408, can trigger a retry without a change of order.
+These failures during DOI resolution count against the provider of that DOI. HTTP 408, or a connection that breaks off later, can trigger a retry without a change of order.
 
 A server can move down this list but never back up during the same process. Servers in the same group keep their declared order. If both servers time out, Zenodo comes first again. A forked child inherits the order from its parent.
 
