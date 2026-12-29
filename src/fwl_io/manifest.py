@@ -639,12 +639,15 @@ def _discover_all() -> _Discovery:
 def discover_manifests() -> dict[str, list[Dataset]]:
     """Collect datasets from every installed ``fwl_io.manifests`` entry point.
 
-    Entry points must resolve to a zero-argument callable returning the
-    manifest path. A provider whose manifest fails to load, or that conflicts
-    with another provider, is skipped and reported by ``fwl-io list`` and
-    ``check_for``. A load failure leaves the list of models unknown, so
-    ``fetch_for`` raises ``RuntimeError`` for every model. A conflict affects
-    only models that need data from a provider skipped because of it.
+    Each entry point must supply a callable that takes no arguments and
+    returns the manifest path. Discovery skips providers that fail to load
+    or conflict with another provider.
+    Use ``fwl-io list`` to see all errors or ``check_for`` to see those that
+    affect a given model.
+
+    A load failure leaves the list of models unknown, so ``fetch_for`` raises
+    ``RuntimeError`` for every model. A conflict affects only models that
+    need data from a provider involved in the conflict.
     """
     return _discover_all().found
 
