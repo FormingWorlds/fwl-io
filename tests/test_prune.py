@@ -3330,7 +3330,7 @@ def test_apply_requires_a_valid_plan(tmp_path, monkeypatch, problem):
         'refused': ({'apply_refusal': 'refused before'}, 'refused before'),
     }[problem]
     result = apply_prune(replace(good, **change), root, include_orphans=True)
-    assert reason in result.apply_refusal and not result.ok
+    assert result.apply_refusal and reason in result.apply_refusal and not result.ok
     assert paths['superseded'].is_dir() and paths['orphaned'].is_dir()
 
 
