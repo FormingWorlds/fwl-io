@@ -15,9 +15,11 @@ per-user directory instead of the shared tree). An unset root raises
 tree (for example a group-shared directory on a cluster). It is searched
 before any download is attempted and is never written to.
 
-The values ``1``, ``true``, ``yes`` and ``on`` enable offline mode.
-``FWL_IO_OFFLINE=1`` makes offline mode the default for ``Fetcher.fetch`` and ``Fetcher.fetch_all``.
-Passing ``offline=False`` to either method permits a download. In offline mode, a file
+Set ``FWL_IO_OFFLINE`` to ``1``, ``true``, ``yes`` or ``on`` to enable offline mode
+for the command line and model fetches. A fetch can still use a valid local
+file or copy it from ``FWL_DATA_CACHE``. The Python methods ``Fetcher.fetch``
+and ``Fetcher.fetch_all`` follow this setting unless you pass ``offline=False``
+to permit a download. In offline mode, a file
 fetch (``Fetcher.fetch``, ``Fetcher.fetch_all``) raises ``OfflineDataError`` for a
 missing or corrupt data file instead of a download, a model fetch (``fetch_for``,
 ``fwl-io fetch <model>``) reports each failed dataset in one ``RuntimeError``, and a
