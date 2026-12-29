@@ -248,6 +248,8 @@ class PruneReport:
             f'{orph} orphaned ({human_bytes(self.reclaimable(ORPHANED))}); '
             f'{unrec} unrecognised ({unrec_size})'
         )
+        if self.scan_error is not None and not self.candidates:
+            closing = 'versions not counted'
         if gone or bad:
             closing += f'; {gone} removed, {bad} not removed'
         if self.blocked:
@@ -400,7 +402,10 @@ def _reference_set(
             if ds.zenodo is None:
                 continue
             try:
-                referenced.add((root / _version_dir(ds)).resolve())
+                pin = root / _version_dir(ds)
+                referenced.add(pin.resolve())
+                # A link without a target is an unmounted store, not a version never fetched.
+                next(p for p in (pin, *pin.parents) if os.path.lexists(p)).stat()
             except Exception as exc:  # noqa: BLE001 -- reported as a block, never raised
                 # One unresolvable pin makes the whole reference set a subset of
                 # the truth, so the run must refuse to delete; record it and stop.
@@ -410,13 +415,14 @@ def _reference_set(
 
 
 def _scan(
-    root: Path, known_subdirs: set[str], *, case_insensitive: bool
+    root: Path, known_subdirs: set[str], referenced: set[Path], *, case_insensitive: bool
 ) -> tuple[list[Path], str | None]:
     """Find every ``r<record-id>`` directory under ``root``, symlinks excluded.
 
     A reserved fwl-io directory and its contents are never entered, links are
     never traversed, and version directories have their own scans. A directory
-    link outside the root stops the scan.
+    link outside the root stops the scan, unless it leads into one of the
+    ``referenced`` versions, which :func:`_build` scans on their own.
 
     A directory whose name matches the version shape but whose path is itself
     a declared dataset subdir, or sits above one, is a subdir segment, not a
@@ -441,7 +447,7 @@ def _scan(
         return True
 
     try:
-        _checked_tree(root, descend=descend, reserved=_RESERVED_DIRNAMES)
+        _checked_tree(root, descend=descend, reserved=_RESERVED_DIRNAMES, scanned_apart=referenced)
     except OSError as exc:
         return [], str(exc)
     return found, None
@@ -483,13 +489,16 @@ def _classify(
 def _build(root: Path, *, for_delete: bool = False) -> _Build:
     """Classify every version directory under ``root`` without touching anything.
 
-    A dry run checks external pins separately and scans local pins for size.
-    Deletion also collects the link targets that protect other versions.
+    A dry run reads each pin once: the pins that the scan of ``root`` lists for
+    their size, the others on their own. Deletion also collects the link targets
+    that protect other versions.
     """
     referenced, known_subdirs, manifest_errors, resolve_error = _reference_set(root)
     blocked = bool(manifest_errors) or resolve_error is not None
     case_insensitive = _fs_is_case_insensitive(root, may_write=for_delete)
-    version_dirs, scan_error = _scan(root, known_subdirs, case_insensitive=case_insensitive)
+    version_dirs, scan_error = _scan(
+        root, known_subdirs, referenced, case_insensitive=case_insensitive
+    )
     candidates: list[PruneCandidate] = []
     for path in version_dirs:
         rel = path.relative_to(root)
@@ -532,11 +541,11 @@ def _build(root: Path, *, for_delete: bool = False) -> _Build:
         )
     lock_problem, lock_warnings = _lock_scan(root, lock_dirname=_LOCK_DIRNAME, operation='prune')
     symlink_targets: set[Path] = set()
-    pins = referenced if for_delete else {r for r in referenced if not r.is_relative_to(root)}
+    pins = referenced if for_delete else referenced.difference(version_dirs)
     if pins:
         symlink_targets, symlink_error = _referenced_symlink_targets(pins)
         if symlink_error is not None:
-            scan_error = f'a referenced version cannot be fully read: {symlink_error}'
+            scan_error = scan_error or f'a referenced version cannot be fully read: {symlink_error}'
     return _Build(
         candidates=tuple(candidates),
         referenced=referenced,
@@ -571,7 +580,7 @@ def plan_prune(data_root: str | Path | None = None) -> PruneReport:
     FileNotFoundError
         When the data root does not exist. A plan never creates it.
     """
-    return _build(existing_data_root(data_root)).report()
+    return _build(existing_data_root(data_root).resolve()).report()
 
 
 def _remove_one(
@@ -854,7 +863,7 @@ def prune_versions(
     FileNotFoundError
         When the data root does not exist.
     """
-    root = existing_data_root(data_root)
+    root = existing_data_root(data_root).resolve()
     unsupported = _delete_unsupported() if delete else None
     build = _build(root, for_delete=delete and unsupported is None)
     report = build.report()
@@ -931,7 +940,7 @@ def apply_prune(
     FileNotFoundError
         When the data root does not exist.
     """
-    root = existing_data_root(data_root)
+    root = existing_data_root(data_root).resolve()
     refusal = report.apply_refusal or report.deletion_refusal(
         include_orphans=include_orphans, allow_empty_reference_set=allow_empty_reference_set
     )
@@ -940,6 +949,18 @@ def apply_prune(
     unsupported = _delete_unsupported()
     if unsupported is not None:
         return _refused(report, unsupported)
+    stray = next(
+        (
+            c
+            for c in report.candidates
+            if not (c.path.is_relative_to(root) or _inside(c.path, root))
+        ),
+        None,
+    )
+    if stray is not None:
+        return _refused(
+            report, f'the plan lists {stray.path}, outside {root}; it was built for another root'
+        )
     build = _build(root, for_delete=True)
     current = build.report()
     refusal = current.deletion_refusal(
@@ -950,11 +971,6 @@ def apply_prune(
         if current.scan_error is not None:
             return _refused(current, refusal)
         return _refused(current, refusal, candidates=report.candidates)
-    stray = next((c for c in report.candidates if not _inside(c.path, root)), None)
-    if stray is not None:
-        return _refused(
-            report, f'the plan lists {stray.path}, outside {root}; it was built for another root'
-        )
     targets = _target_states(include_orphans=include_orphans)
     # A candidate must be a target both in the plan the caller confirmed and
     # in this call's fresh build: the plan bounds what may go, and the fresh

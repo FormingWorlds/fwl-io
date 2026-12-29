@@ -2414,7 +2414,7 @@ def test_unreadable_external_pin(tmp_path, monkeypatch):
         report = prune_versions(root, delete=True)
     finally:
         store.parent.chmod(stat.S_IRWXU)
-    assert not report.ok and str(store) in report.scan_error
+    assert not report.ok and str(paths['referenced']) in report.scan_error
     assert not report.removed and link.is_file()
 
 

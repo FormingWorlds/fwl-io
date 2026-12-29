@@ -18,7 +18,7 @@ import re
 import shutil
 import stat
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 try:
@@ -93,6 +93,7 @@ def _checked_tree(
     *,
     descend: Callable[[Path], bool] | None = None,
     reserved: frozenset[str] = frozenset(),
+    scanned_apart: Collection[Path] = (),
 ) -> dict[Path, os.stat_result]:
     """Collect the root and every entry in scope without descending through links.
 
@@ -104,6 +105,8 @@ def _checked_tree(
         Include a directory but omit its contents when this returns false.
     reserved : frozenset of str
         Names of directories managed separately by the caller.
+    scanned_apart : collection of Path
+        External directories that the caller scans itself, so a link may lead to them.
 
     Raises
     ------
@@ -125,7 +128,9 @@ def _checked_tree(
                     current = Path(parent) / name
                     info = os.lstat(current)
                     if stat.S_ISLNK(info.st_mode):
-                        if _is_directory(current) and not _inside(current, directory):
+                        if _is_directory(current) and not any(
+                            _inside(current, allowed) for allowed in (directory, *scanned_apart)
+                        ):
                             raise OSError('link to a directory outside the scan')
                     elif stat.S_ISDIR(info.st_mode) != is_dir:
                         raise OSError('directory entry type disagrees with lstat')
