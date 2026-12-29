@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import stat
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -31,6 +32,7 @@ from fwl_io.prune import (
     REFERENCED,
     REFUSED,
     REMOVE_FAILED,
+    REMOVED,
     SHARED_TREE_WARNING,
     SUPERSEDED,
     UNRECOGNISED,
@@ -314,14 +316,14 @@ def test_a_reserved_directory_is_never_scanned_or_removed(tmp_path, monkeypatch)
 
 
 def test_a_symlinked_version_dir_is_not_followed_or_removed(tmp_path, monkeypatch):
-    """A symlink whose name matches the version shape is skipped, not deleted.
+    """A symlink out of the tree whose name matches the version shape stops the run.
 
-    Following it would let a deletion reach outside the tree; the scan drops it
-    and its target is left in place.
+    Following it would let a deletion reach outside the tree, so the link, its
+    target and every other version stay in place.
     """
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
-    _make_tree(root)
+    dirs = _make_tree(root)
     outside = tmp_path / 'outside_dataset'
     outside.mkdir()
     (outside / 'keep.dat').write_bytes(b'do not touch\n')
@@ -333,6 +335,8 @@ def test_a_symlinked_version_dir_is_not_followed_or_removed(tmp_path, monkeypatc
     assert link.is_symlink(), 'the symlink itself is left alone'
     assert (outside / 'keep.dat').is_file(), 'the target outside the tree is untouched'
     assert f'{SUBDIR}/r22222222' not in _states(report)
+    assert str(link) in report.scan_error and not report.removed
+    assert dirs['superseded'].is_dir() and dirs['orphaned'].is_dir()
 
 
 def test_remove_one_refuses_a_symlink(tmp_path):
@@ -838,22 +842,23 @@ def test_a_superseded_dir_containing_a_nested_version_dir_is_unrecognised(tmp_pa
     assert dirs['superseded'].is_dir()
 
 
-def test_remove_one_refuses_a_candidate_containing_a_nested_version_or_stamp(tmp_path):
+@pytest.mark.parametrize('kind', ['version', 'stamp'])
+def test_remove_one_refuses_a_candidate_containing_a_nested_version_or_stamp(tmp_path, kind):
     """The delete step re-checks for nested content rather than trusting the plan's state."""
     root = tmp_path / 'data'
     version = root / SUBDIR / f'r{OLD_RECID}'
     version.mkdir(parents=True)
     (version / 'data.dat').write_bytes(_SUPERSEDED_BYTES)
     _write_stamp(version, OLD_RECID, SUBDIR)
-    nested = version / 'r19000000'
+    nested = version / ('r19000000' if kind == 'version' else 'inner')
     nested.mkdir()
-    (nested / 'data.dat').write_bytes(b'nested\n')
+    (nested / ('data.dat' if kind == 'version' else _STAMP_FILENAME)).write_bytes(b'nested\n')
     candidate = PruneCandidate(path=version, rel=f'{SUBDIR}/r{OLD_RECID}', state=SUPERSEDED)
 
     result = _remove_one(candidate, root, referenced=set())
 
     assert result.state == REFUSED
-    assert result.detail == 'contains a nested version; not removed'
+    assert result.detail == f'contains a nested {kind}; not removed'
     assert version.is_dir() and nested.is_dir()
 
 
@@ -1403,10 +1408,12 @@ def test_apply_prune_refuses_a_plan_built_for_another_root(tmp_path, monkeypatch
     dirs_a = _make_tree(root_a)
     dirs_b = _make_tree(root_b)
     plan = plan_prune(data_root=root_a)
+    before = os.stat(root_b).st_mtime_ns
+    monkeypatch.setattr('fwl_io.prune._build', lambda *args, **kwargs: pytest.fail('scanned'))
 
     result = apply_prune(plan, data_root=root_b)
 
-    assert not result.ok
+    assert not result.ok and os.stat(root_b).st_mtime_ns == before
     assert result.apply_refusal is not None
     assert 'built for another root' in result.apply_refusal
     assert dirs_a['superseded'].is_dir() and dirs_b['superseded'].is_dir()
@@ -1506,17 +1513,21 @@ def test_remove_one_refuses_a_candidate_with_a_mount_below_it(tmp_path, monkeypa
     assert (mounted / 'other_fs.dat').is_file()
 
 
-def test_a_symlinked_version_name_inside_a_candidate_makes_it_unrecognised(tmp_path, monkeypatch):
+@pytest.mark.parametrize('kind', ['directory', 'file'])
+def test_a_symlinked_version_name_inside_a_candidate_makes_it_unrecognised(
+    tmp_path, monkeypatch, kind
+):
     """A nested ``r<digits>`` entry counts even when it is a symlink the walk never follows."""
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
     dirs = _make_tree(root)
-    elsewhere = tmp_path / 'elsewhere'
-    elsewhere.mkdir()
-    (dirs['superseded'] / 'r7').symlink_to(elsewhere, target_is_directory=True)
+    inner = dirs['superseded'] / 'inner'
+    inner.mkdir()
+    (dirs['superseded'] / 'r7').symlink_to('inner' if kind == 'directory' else 'data.dat')
 
     report = prune_versions(data_root=root, delete=True)
 
+    assert report.ok and not report.removed
     assert _states(report)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
     assert (dirs['superseded'] / _STAMP_FILENAME).is_file()
 
@@ -1854,17 +1865,17 @@ def test_a_link_through_a_symlinked_dir_inside_a_candidate_protects_it(tmp_path,
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
     dirs = _make_tree(root)
-    outside_dir = tmp_path / 'outside_dir'
-    outside_dir.mkdir()
-    (outside_dir / 'file.dat').write_bytes(b'outside\n')
-    (dirs['superseded'] / 'd').symlink_to(outside_dir, target_is_directory=True)
+    inner = dirs['superseded'] / 'inner'
+    inner.mkdir()
+    (inner / 'file.dat').write_bytes(b'inner\n')
+    (dirs['superseded'] / 'd').symlink_to(inner, target_is_directory=True)
     (dirs['referenced'] / 'link.dat').symlink_to(dirs['superseded'] / 'd' / 'file.dat')
 
     report = prune_versions(data_root=root, delete=True)
 
     [refused] = report.problems
     assert refused.detail == 'a referenced file symlinks into this directory; not removed'
-    assert (dirs['referenced'] / 'link.dat').read_bytes() == b'outside\n'
+    assert (dirs['referenced'] / 'link.dat').read_bytes() == b'inner\n'
 
 
 def test_a_link_passing_through_a_candidate_by_dotdot_protects_it(tmp_path, monkeypatch):
@@ -2067,7 +2078,7 @@ def test_the_cli_keeps_an_unstamped_user_directory_and_its_parent(tmp_path, monk
 
 
 def test_a_dry_run_does_not_walk_the_referenced_trees(tmp_path, monkeypatch):
-    """The symlink targets inside referenced directories are collected only to delete."""
+    """A dry run reads a pin below the data root once, for its size and any scan error."""
     _install_manifest(monkeypatch, _write_manifest(tmp_path))
     root = tmp_path / 'data'
     _make_tree(root)
@@ -2077,8 +2088,8 @@ def test_a_dry_run_does_not_walk_the_referenced_trees(tmp_path, monkeypatch):
 
     monkeypatch.setattr('fwl_io.prune._referenced_symlink_targets', _no_walk)
 
-    plan_prune(data_root=root)
-    prune_versions(data_root=root)
+    assert plan_prune(data_root=root).ok
+    assert prune_versions(data_root=root).ok
 
 
 def test_an_unreadable_part_of_a_referenced_version_blocks_deletion(tmp_path, monkeypatch):
@@ -2211,6 +2222,399 @@ def test_an_untestable_lock_file_blocks_with_its_own_reason(tmp_path, monkeypatc
         assert dirs['superseded'].is_dir()
     finally:
         os.chmod(lock, stat.S_IRWXU)
+
+
+@pytest.mark.parametrize('scan', ['root', 'leaf', 'size', 'reference', 'local'])
+@pytest.mark.parametrize('fault', ['folder', 'entry', 'mislisted', 'gone', 'outside', 'loop'])
+def test_incomplete_scan_table(tmp_path, monkeypatch, capsys, scan, fault):
+    """Every incomplete scan must name the entry and leave both old versions intact."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    old = paths['superseded']
+    other = _stamped_version(root, SUBDIR, '14000000')
+    ready = plan_prune(root)
+    assert ready.ok and len(ready.superseded) == 2
+
+    tree = root / 'runs'
+    if scan == 'reference':
+        tree = tmp_path / 'store'
+        paths['referenced'].rename(tree)
+        paths['referenced'].symlink_to(tree, target_is_directory=True)
+    elif scan == 'size':
+        # An unstamped version has a size scan but no leaf check.
+        tree = root / 'r999'
+    elif scan == 'leaf':
+        tree = old
+    elif scan == 'local':
+        tree = paths['referenced']
+    folder = tree / 'sub'
+    folder.mkdir(parents=True)
+    entry = folder / 'sample'
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    if fault == 'outside':
+        entry.symlink_to(outside, target_is_directory=True)
+    elif fault == 'loop':
+        entry.symlink_to(entry.name)
+    elif fault == 'mislisted':
+        entry.mkdir()
+        (entry / 'needed').symlink_to(old / 'data.dat')
+    else:
+        entry.touch()
+    walk, lstat = os.walk, os.lstat
+    seen = []
+
+    def interrupted(top, *args, **kwargs):
+        """Model a failed directory read or an unreliable directory entry type."""
+        assert Path(top) != outside
+        for parent, directories, files in walk(top, *args, **kwargs):
+            assert Path(parent) != outside
+            if Path(parent) == folder:
+                seen.append(parent)
+                if fault == 'folder':
+                    kwargs['onerror'](PermissionError(13, 'Access denied', str(folder)))
+                    return
+                if fault == 'mislisted':
+                    directories.remove(entry.name)
+                    files.append(entry.name)
+            yield parent, directories, files
+
+    def lookup(path, *args, **kwargs):
+        """Fail the lookup after enumeration."""
+        if path == entry and fault == 'entry':
+            raise PermissionError(13, 'Access denied', str(entry))
+        if path == entry and fault == 'gone':
+            raise FileNotFoundError(2, 'No such file', str(entry))
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'walk', interrupted)
+    monkeypatch.setattr(os, 'lstat', lookup)
+    failed = str(folder if fault == 'folder' else entry)
+    for args in ([], ['--delete', '--yes']):
+        seen.clear()
+        code = main(['prune', '--data-root', str(root), *args])
+        output = capsys.readouterr().out
+        assert seen and code == 1
+        assert failed in output and 'incomplete scan' in output and 'nothing was deleted' in output
+    for report in (plan_prune(root), apply_prune(ready, root), prune_versions(root, delete=True)):
+        assert not report.ok and not report.removed and failed in report.scan_error
+        if scan == 'leaf':
+            assert _states(report)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
+    for target in (old, other):
+        assert (target / 'data.dat').is_file() and (target / _STAMP_FILENAME).is_file()
+
+
+@pytest.mark.parametrize('layout', ['plain', 'external pin', 'linked root', 'inner link'])
+def test_complete_scan_control(tmp_path, monkeypatch, capsys, layout):
+    """The same command deletes the unused version after a complete scan of a valid layout."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    if layout == 'external pin':
+        store = tmp_path / 'store'
+        paths['referenced'].rename(store)
+        paths['referenced'].symlink_to(store, target_is_directory=True)
+    elif layout == 'linked root':
+        root = tmp_path / 'link'
+        root.symlink_to(tmp_path / 'data', target_is_directory=True)
+    elif layout == 'inner link':
+        (root / 'runs').mkdir()
+        (root / 'runs' / 'data').symlink_to(root / 'atmos', target_is_directory=True)
+    assert main(['prune', '--data-root', str(root)]) == 0
+    assert prune_versions(root).ok and paths['superseded'].is_dir()
+    assert main(['prune', '--data-root', str(root), '--delete', '--yes']) == 0
+    assert '1 removed' in capsys.readouterr().out
+    assert not paths['superseded'].exists()
+    assert (paths['referenced'] / 'data.dat').read_bytes() == _REFERENCED_BYTES
+
+
+@pytest.mark.parametrize('planned', [False, True])
+@pytest.mark.parametrize(
+    'layout', ['emptied folder', 'nested pin', 'pin is a folder', 'pin path', 'root path']
+)
+def test_a_pinned_version_stays_readable(tmp_path, monkeypatch, layout, planned):
+    """No deletion may remove a directory that a pinned version needs to be reached.
+
+    The layouts are a link that passes through a folder which the deletion empties, an old
+    version inside a pinned one, a pin that is a link to the folder of the old version, and
+    a pin and a data root whose link text passes through the old version.
+    """
+    second = 'a.b.r200' if layout == 'nested pin' else 'a.c'
+    files = [tmp_path / 'first.toml', tmp_path / 'second.toml']
+    for path, key, recid in zip(files, ('a.b', second), (200, 300), strict=True):
+        path.write_text(f'[{key}]\nzenodo = "10.5281/zenodo.{recid}"\nrequired_by = ["mors"]\n')
+    _install_manifest(monkeypatch, files[0], extra_eps=[('other', lambda: files[1])])
+    root = tmp_path / 'data'
+    folder = root / 'a' / 'b'
+    old = _stamped_version(root, 'a/b/r200' if layout == 'nested pin' else 'a/b', '100')
+    needed = root / 'a' / 'c' / 'r300' / 'data.dat'
+    if layout == 'nested pin':
+        needed = old / 'data.dat'
+    elif layout == 'pin is a folder':
+        needed.parent.parent.mkdir()
+        needed.parent.symlink_to('../b', target_is_directory=True)
+        needed = needed.parent / 'r100' / 'data.dat'
+    elif layout == 'pin path':
+        (folder / 'new').mkdir()
+        (folder / 'new' / 'data.dat').write_bytes(_REFERENCED_BYTES)
+        (folder / 'r200').symlink_to('r100/../new', target_is_directory=True)
+        needed = folder / 'r200' / 'data.dat'
+    else:
+        needed.parent.mkdir(parents=True)
+        needed.write_bytes(_REFERENCED_BYTES)
+    if layout == 'emptied folder':
+        (needed.parent / 'link.dat').symlink_to('../../b/../c/r300/data.dat')
+        needed = needed.parent / 'link.dat'
+    elif layout == 'root path':
+        root = tmp_path / 'link'
+        root.symlink_to('data/a/b/r100/../../..', target_is_directory=True)
+        needed = root / 'a' / 'c' / 'r300' / 'data.dat'
+    content = needed.read_bytes()
+
+    report = apply_prune(plan_prune(root), root) if planned else prune_versions(root, delete=True)
+
+    assert needed.is_file() and needed.read_bytes() == content
+    assert old.is_dir() == (layout != 'emptied folder')
+    [target] = [c for c in report.candidates if c.path.name == 'r100']
+    assert target.state == (REMOVED if layout == 'emptied folder' else REFUSED)
+
+
+def test_only_the_folder_of_a_pin_outlives_its_last_version(tmp_path, monkeypatch):
+    """The empty folder of a pin that is not fetched yet stays, that of an orphan goes."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    shutil.rmtree(paths['referenced'])
+
+    report = prune_versions(root, delete=True, include_orphans=True)
+
+    assert [c.state for c in report.candidates] == [REMOVED, REMOVED] and report.ok
+    assert (root / SUBDIR).is_dir() and not any((root / SUBDIR).iterdir())
+    assert not (root / 'atmos').exists()
+
+
+def test_a_linked_root_without_a_pin_stays_reachable(tmp_path, monkeypatch):
+    """The text of a linked data root protects an orphaned version, also when nothing is pinned."""
+    manifest = tmp_path / 'manifest.toml'
+    manifest.write_text('')
+    _install_manifest(monkeypatch, manifest)
+    old = _stamped_version(tmp_path / 'data', 'a/b', '100')
+    root = tmp_path / 'link'
+    root.symlink_to('data/a/b/r100/../../..', target_is_directory=True)
+
+    report = prune_versions(root, delete=True, include_orphans=True, allow_empty_reference_set=True)
+
+    assert root.is_dir() and old.is_dir()
+    assert [c.state for c in report.candidates] == [REFUSED]
+
+
+@pytest.mark.parametrize('level', ['version', 'subdir'])
+def test_a_pin_behind_a_dangling_link_blocks_deletion(tmp_path, monkeypatch, capsys, level):
+    """A pin on a disk that is not mounted is not proof that the version was never fetched."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    moved = paths['referenced'] if level == 'version' else root / SUBDIR
+    shutil.rmtree(moved)
+    moved.symlink_to(tmp_path / 'not_mounted' / 'store', target_is_directory=True)
+    for args in ([], ['--delete', '--yes', '--include-orphans']):
+        assert main(['prune', '--data-root', str(root), *args]) == 1
+        assert str(moved) in capsys.readouterr().out
+    assert (paths['orphaned'] / 'data.dat').is_file()
+    assert level == 'subdir' or (paths['superseded'] / 'data.dat').is_file()
+
+
+@pytest.mark.parametrize('fault', ['pin is a file', 'parent is a file', 'two faults'])
+def test_the_dry_run_and_the_deletion_name_the_same_fault(tmp_path, monkeypatch, fault):
+    """Both modes check the same pins and report the first fault that they meet."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    if fault == 'two faults':
+        (root / 'runs').mkdir()
+        (root / 'runs' / 'loop').symlink_to('loop')
+        (paths['referenced'] / 'loop').symlink_to('loop')
+    else:
+        broken = paths['referenced'] if fault == 'pin is a file' else root / SUBDIR
+        shutil.rmtree(broken)
+        broken.write_text('not a directory')
+    plan = plan_prune(root)
+    report = prune_versions(root, delete=True, include_orphans=True)
+    assert plan.scan_error is not None and plan.scan_error == report.scan_error
+    assert not report.removed and paths['orphaned'].is_dir()
+    if fault == 'two faults':
+        assert str(root / 'runs' / 'loop') in plan.scan_error
+        assert 'referenced kept' not in plan.summary()
+
+
+@pytest.mark.parametrize('last_first', [False, True])
+def test_the_first_unreadable_version_is_named(tmp_path, monkeypatch, last_first):
+    """A later unreadable version, pinned or not, does not replace the first fault."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    for key in ('superseded', 'referenced'):
+        (paths[key] / 'loop').symlink_to('loop')
+    walk = os.walk
+
+    def ordered(*args, **kwargs):
+        """List the directories in a fixed order on every filesystem."""
+        for parent, directories, files in walk(*args, **kwargs):
+            directories.sort(reverse=last_first)
+            yield parent, directories, files
+
+    monkeypatch.setattr(os, 'walk', ordered)
+    first = paths['referenced' if last_first else 'superseded']
+    for report in (plan_prune(root), prune_versions(root, delete=True)):
+        assert str(first / 'loop') in report.scan_error and not report.removed
+
+
+def test_a_referenced_link_to_a_shared_directory_blocks_deletion(tmp_path, monkeypatch):
+    """A directory outside the version can lead on into a superseded one, so nothing goes."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    shared = root / 'shared'
+    shared.mkdir()
+    (shared / 'table').symlink_to(paths['superseded'] / 'data.dat')
+    (paths['referenced'] / 'tables').symlink_to(shared, target_is_directory=True)
+    report = prune_versions(root, delete=True)
+    assert str(paths['referenced'] / 'tables') in report.scan_error
+    assert (paths['referenced'] / 'tables' / 'table').read_bytes() == _SUPERSEDED_BYTES
+
+
+def test_only_the_complete_scan_walks_the_tree():
+    """The four decisions share one walk with the same error handling."""
+    import inspect
+
+    from fwl_io import fs_guard, prune
+
+    assert 'os.walk(' not in inspect.getsource(prune)
+    assert inspect.getsource(fs_guard).count('os.walk(') == 1
+    assert 'os.walk(' in inspect.getsource(fs_guard._checked_tree)
+
+
+def test_unreadable_external_pin(tmp_path, monkeypatch):
+    """An inaccessible pin can contain a link to a superseded directory."""
+    _skip_if_root()
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    store = tmp_path / 'external' / 'store'
+    store.parent.mkdir()
+    paths['referenced'].rename(store)
+    paths['referenced'].symlink_to(store, target_is_directory=True)
+    link = store / 'needed'
+    link.symlink_to(paths['superseded'] / 'data.dat')
+    store.parent.chmod(0)
+    try:
+        report = prune_versions(root, delete=True)
+    finally:
+        store.parent.chmod(stat.S_IRWXU)
+    assert not report.ok and str(paths['referenced']) in report.scan_error
+    assert not report.removed and link.is_file()
+
+
+def test_scan_rejects_a_link_as_its_start(tmp_path):
+    """A link in place of a directory must not expose the target to a walk."""
+    from fwl_io.fs_guard import _dir_size
+
+    link = tmp_path / 'version'
+    link.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(OSError, match='incomplete scan'):
+        _dir_size(link)
+
+
+@pytest.mark.parametrize('inside_candidate', [False, True], ids=['user', 'candidate'])
+@pytest.mark.parametrize('denied', [True, False], ids=['denied', 'directory'])
+def test_unreadable_child_listed_as_a_file(tmp_path, monkeypatch, capsys, inside_candidate, denied):
+    """A failed directory lookup can put a directory in the file list of os.walk."""
+    from fwl_io.cli import main
+
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    old = _make_tree(root)['superseded']
+    shut = (old if inside_candidate else root / 'my_runs') / 'shut'
+    inner = shut / 'inner'
+    inner.mkdir(parents=True)
+    ready = plan_prune(root)
+    assert ready.ok and ready.superseded
+    walk, lstat = os.walk, os.lstat
+    seen = []
+
+    def walk_tree(*args, **kwargs):
+        """Model a filesystem that needs a stat call for the entry type."""
+        for parent, directories, files in walk(*args, **kwargs):
+            if Path(parent) == shut:
+                directories.remove(inner.name)
+                files.append(inner.name)
+                seen.append(parent)
+            yield parent, directories, files
+
+    def lookup(path, *args, **kwargs):
+        """Deny search permission on the parent of the hidden directory."""
+        if denied and path == inner:
+            raise PermissionError(f'Cannot inspect {inner}')
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'walk', walk_tree)
+    monkeypatch.setattr(os, 'lstat', lookup)
+    plan = plan_prune(root)
+    assert seen
+    for report in (plan, apply_prune(ready, data_root=root), prune_versions(root, delete=True)):
+        assert not report.ok and not report.removed
+        assert str(inner) in report.scan_error
+        assert 'nothing was deleted' in report.summary()
+    if inside_candidate:
+        assert _states(plan)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
+        [target] = ready.superseded
+        kept = _remove_one(target, root, referenced=set())
+        assert kept.state == REFUSED and str(inner) in kept.detail
+    for args in ([], ['--delete', '--yes']):
+        assert main(['prune', '--data-root', str(root), *args]) == 1
+        output = capsys.readouterr().out
+        assert str(inner) in output and 'nothing was deleted' in output
+    assert (old / _STAMP_FILENAME).is_file()
+    assert inner.is_dir()
+
+
+@pytest.mark.parametrize('location', ['user', 'candidate', 'size'])
+def test_file_vanishes_during_prune_scan(tmp_path, monkeypatch, location):
+    """A missing entry invalidates the plan even after the tree settles."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    old = _make_tree(root)['superseded']
+    entry = (root if location == 'user' else old) / 'vanishing'
+    entry.touch()
+    walk = os.walk
+    visits = []
+
+    def disappear(*args, **kwargs):
+        """Remove a file after enumeration but before the caller can inspect it."""
+        for parent, dirs, files in walk(*args, **kwargs):
+            if Path(parent) == entry.parent and entry.name in files:
+                visits.append(parent)
+                if location != 'size' or len(visits) == 2:
+                    entry.unlink()
+            yield parent, dirs, files
+
+    monkeypatch.setattr(os, 'walk', disappear)
+    plan = plan_prune(root)
+    assert visits and not entry.exists()
+    assert not plan.ok and str(entry) in plan.scan_error
+    assert 'No such file' in plan.scan_error
+    assert plan_prune(root).ok
+    result = apply_prune(plan, data_root=root)
+    assert not result.ok and str(entry) in result.apply_refusal
+    assert 'nothing was deleted' in result.summary()
+    assert (old / _STAMP_FILENAME).is_file()
 
 
 def test_an_unsearchable_directory_in_a_user_subtree_is_a_scan_error(tmp_path, monkeypatch):
@@ -2989,3 +3393,52 @@ def test_a_failing_close_does_not_escape_the_lock_probe(tmp_path, monkeypatch):
 
     assert prune_mod._lock_scan(root, lock_dirname=_LOCK_DIRNAME) == (None, ())
     assert closed
+
+
+@pytest.mark.parametrize('problem', ['lock', 'scan', 'manifest', 'empty', 'refused'])
+def test_apply_requires_a_valid_plan(tmp_path, monkeypatch, problem):
+    """A fresh scan cannot authorise a deletion that the original plan refused."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    good = plan_prune(root)
+    assert good.ok
+    change, reason = {
+        'lock': ({'lock_problem': 'a lock is held'}, 'a lock is held'),
+        'scan': ({'scan_error': 'incomplete scan at x'}, 'incomplete scan at x'),
+        'manifest': ({'resolve_error': 'demo: no path'}, 'reference set is incomplete'),
+        'empty': ({'known_subdirs': frozenset()}, 'no installed manifest declares any dataset'),
+        'refused': ({'apply_refusal': 'refused before'}, 'refused before'),
+    }[problem]
+    result = apply_prune(replace(good, **change), root, include_orphans=True)
+    assert result.apply_refusal and reason in result.apply_refusal and not result.ok
+    assert paths['superseded'].is_dir() and paths['orphaned'].is_dir()
+
+
+def test_final_scan_and_size_errors(tmp_path, monkeypatch):
+    """Report each unknown size and stop a removal when a directory changes type."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    paths = _make_tree(root)
+    [candidate] = plan_prune(root).superseded
+    entries = [paths[key] / 'changed' for key in ('superseded', 'referenced')]
+    for entry in entries:
+        entry.touch()
+    walk = os.walk
+
+    def misclassified(*args, **kwargs):
+        """Return a file as a directory in each version."""
+        for parent, directories, files in walk(*args, **kwargs):
+            if 'changed' in files:
+                files.remove('changed')
+                directories.append('changed')
+            yield parent, directories, files
+
+    monkeypatch.setattr(os, 'walk', misclassified)
+    report = plan_prune(root)
+    assert not report.ok and report.summary().count('size unknown') == 2
+    assert all(str(entry) in report.summary() for entry in entries)
+    assert 'unrecognised (unknown)' in report.summary()
+    refusal = _remove_one(candidate, root, referenced=set())
+    assert refusal.state == REFUSED and str(entries[0]) in refusal.detail
+    assert all(entry.exists() for entry in entries)

@@ -18,6 +18,7 @@ import re
 import shutil
 import stat
 import tempfile
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 try:
@@ -82,25 +83,77 @@ def _is_directory(path: Path) -> bool:
     return stat.S_ISDIR(st.st_mode)
 
 
-def _dir_size(directory: Path) -> int:
-    """Sum the sizes of the regular files under ``directory``, symlinks excluded.
+def _raise_walk_error(exc: OSError) -> None:
+    """Stop the scan at the first directory that cannot be read."""
+    raise exc
 
-    A symlink is measured as the link, not its target, so a link pointing out
-    of the tree cannot inflate the figure or reach a file a caller would not
-    touch. Anything unreadable is skipped rather than raised: this is a report
-    figure, not a decision anything depends on.
+
+def _checked_tree(
+    directory: Path,
+    *,
+    descend: Callable[[Path], bool] | None = None,
+    reserved: frozenset[str] = frozenset(),
+    scanned_apart: Collection[Path] = (),
+) -> dict[Path, os.stat_result]:
+    """Collect the root and every entry in scope without descending through links.
+
+    Parameters
+    ----------
+    directory : Path
+        Plain directory to scan.
+    descend : callable, optional
+        Include a directory but omit its contents when this returns false.
+    reserved : frozenset of str
+        Names of directories managed separately by the caller.
+    scanned_apart : collection of Path
+        External directories that the caller scans itself, so a link may lead to them.
+
+    Raises
+    ------
+    OSError
+        If an entry cannot be checked, changes type, or links to an external directory.
     """
-    total = 0
-    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
-        dirnames[:] = [d for d in dirnames if _is_plain_dir(Path(dirpath) / d)]
-        for name in filenames:
-            try:
-                st = os.lstat(Path(dirpath) / name)
-            except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode):
-                total += st.st_size
-    return total
+    current = directory
+    try:
+        root = os.lstat(directory)
+        if not stat.S_ISDIR(root.st_mode):
+            raise NotADirectoryError('expected a plain directory')
+        entries = {directory: root}
+        for parent, dirs, files in os.walk(directory, followlinks=False, onerror=_raise_walk_error):
+            children = []
+            for names, is_dir in ((dirs, True), (files, False)):
+                for name in names:
+                    if is_dir and name in reserved:
+                        continue
+                    current = Path(parent) / name
+                    info = os.lstat(current)
+                    if stat.S_ISLNK(info.st_mode):
+                        if _is_directory(current) and not any(
+                            _inside(current, allowed) for allowed in (directory, *scanned_apart)
+                        ):
+                            raise OSError('link to a directory outside the scan')
+                    elif stat.S_ISDIR(info.st_mode) != is_dir:
+                        raise OSError('directory entry type disagrees with lstat')
+                    elif is_dir and (descend is None or descend(current)):
+                        children.append(name)
+                    entries[current] = info
+            dirs[:] = children
+        return entries
+    except OSError as exc:
+        raise OSError(f'incomplete scan at {exc.filename or current}: {exc}') from exc
+
+
+def _dir_size(directory: Path) -> int:
+    """Sum regular file sizes in bytes, excluding links.
+
+    Raises
+    ------
+    OSError
+        If the scan cannot account for every entry.
+    """
+    return sum(
+        info.st_size for info in _checked_tree(directory).values() if stat.S_ISREG(info.st_mode)
+    )
 
 
 def _same_dir(a: Path, b: Path) -> bool:
@@ -184,38 +237,27 @@ def _leaf_problem(
     stamp file below its own top level (``stamp_filename``), no nested entry
     matching ``version_pattern`` (a further version directory this call did
     not expect), and no subdirectory on another filesystem, which ``rmtree``
-    or a move would otherwise empty. Names are checked before descending, and
-    anything unreadable fails closed.
+    or a move would otherwise empty.
+
+    Raises
+    ------
+    OSError
+        If an entry cannot be checked.
     """
-    unreadable = False
-
-    def _fail(_exc: OSError) -> None:
-        nonlocal unreadable
-        unreadable = True
-
-    try:
-        device = os.lstat(path).st_dev
-    except OSError:
-        return 'cannot be fully read'
-    for dirpath, dirnames, filenames in os.walk(path, followlinks=False, onerror=_fail):
-        current = Path(dirpath)
-        if current != path and stamp_filename in filenames:
-            return 'contains a nested stamp'
-        if any(version_pattern.fullmatch(d) for d in dirnames):
-            return 'contains a nested version'
-        keep = []
-        for name in dirnames:
-            try:
-                st = os.lstat(current / name)
-            except OSError:
-                return 'cannot be fully read'
-            if stat.S_ISLNK(st.st_mode):
-                continue
-            if st.st_dev != device:
+    entries = _checked_tree(path)
+    for child, info in entries.items():
+        if child == path:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            if info.st_dev != entries[path].st_dev:
                 return 'contains a mount point'
-            keep.append(name)
-        dirnames[:] = keep
-    return 'cannot be fully read' if unreadable else None
+            if version_pattern.fullmatch(child.name):
+                return 'contains a nested version'
+        elif child.parent != path and child.name == stamp_filename:
+            return 'contains a nested stamp'
+        elif stat.S_ISLNK(info.st_mode) and version_pattern.fullmatch(child.name):
+            return 'contains a nested version'
+    return None
 
 
 def _missing_access(path: Path) -> str | None:
@@ -354,8 +396,8 @@ class _WalkEnds(Exception):
     """Raised inside :func:`_symlink_hops` where the kernel would stop resolving."""
 
 
-def _symlink_hops(link: Path) -> set[Path]:
-    """Every path the kernel visits while resolving ``link``.
+def _symlink_hops(link: Path, text: str | None = None) -> set[Path]:
+    """Every path the kernel visits while resolving ``link``, or the absolute path ``text``.
 
     The link text is walked one name at a time, as the kernel does, and each
     name is recorded before any symlink it names is followed. A chain that
@@ -409,7 +451,7 @@ def _symlink_hops(link: Path) -> set[Path]:
         return current
 
     try:
-        _visit(os.readlink(link), link.parent)
+        _visit(os.readlink(link) if text is None else text, link.parent)
     except _WalkEnds:
         pass
     return hops
@@ -447,27 +489,21 @@ def _referenced_symlink_targets(referenced: set[Path]) -> tuple[set[Path], str |
     traced, may lead into any candidate, so the caller must not delete or move.
     """
     targets: set[Path] = set()
-    error: str | None = None
-
-    def _capture(exc: OSError) -> None:
-        nonlocal error
-        if error is None:
-            error = str(exc)
-
     for ref in referenced:
-        if not _is_plain_dir(ref):
+        try:
+            os.lstat(ref)
+        except FileNotFoundError:
+            # A manifest can declare a version that has not been fetched.
             continue
-        for dirpath, dirnames, filenames in os.walk(ref, followlinks=False, onerror=_capture):
-            current = Path(dirpath)
-            for name in (*dirnames, *filenames):
-                candidate = current / name
-                try:
-                    if not stat.S_ISLNK(os.lstat(candidate).st_mode):
-                        continue
-                    targets |= _symlink_hops(candidate)
-                except OSError as exc:
-                    _capture(exc)
-    return targets, error
+        except OSError as exc:
+            return set(), f'incomplete scan at {ref}: {exc}'
+        try:
+            for entry, info in _checked_tree(ref).items():
+                if stat.S_ISLNK(info.st_mode):
+                    targets.update(_symlink_hops(entry))
+        except OSError as exc:
+            return set(), str(exc)
+    return targets, None
 
 
 def _inside(path: Path, root: Path) -> bool:
