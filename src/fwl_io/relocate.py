@@ -546,7 +546,9 @@ def _assess(
 
 
 def plan_relocations(data_root: str | Path | None = None) -> RelocationReport:
-    """Report what a relocation would do, touching nothing.
+    """Report the planned relocations without moving files.
+
+    The plan can create the data root if it does not exist.
 
     Parameters
     ----------

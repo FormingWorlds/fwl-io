@@ -63,7 +63,8 @@ def select_datasets(providers: Iterable[str] = (), keys: Iterable[str] = ()) -> 
     Returns
     -------
     list of Dataset
-        The selection, in the order that the key hashes and fetch and check walk.
+        The datasets in the order used by ``cache fetch`` and ``cache check``.
+        The cache key uses sorted input, so it is independent of this order.
 
     Raises
     ------
