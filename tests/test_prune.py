@@ -32,6 +32,7 @@ from fwl_io.prune import (
     REFERENCED,
     REFUSED,
     REMOVE_FAILED,
+    REMOVED,
     SHARED_TREE_WARNING,
     SUPERSEDED,
     UNRECOGNISED,
@@ -2330,6 +2331,57 @@ def test_complete_scan_control(tmp_path, monkeypatch, capsys, layout):
     assert '1 removed' in capsys.readouterr().out
     assert not paths['superseded'].exists()
     assert (paths['referenced'] / 'data.dat').read_bytes() == _REFERENCED_BYTES
+
+
+@pytest.mark.parametrize('planned', [False, True])
+@pytest.mark.parametrize(
+    'layout', ['emptied folder', 'nested pin', 'pin is a folder', 'pin path', 'root path']
+)
+def test_a_pinned_version_stays_readable(tmp_path, monkeypatch, layout, planned):
+    """No deletion may remove a directory that a pinned version needs to be reached.
+
+    The layouts are a link that passes through a folder which the deletion empties, an old
+    version inside a pinned one, a pin that is a link to the folder of the old version, and
+    a pin and a data root whose link text passes through the old version.
+    """
+    second = 'a.b.r200' if layout == 'nested pin' else 'a.c'
+    files = [tmp_path / 'first.toml', tmp_path / 'second.toml']
+    for path, key, recid in zip(files, ('a.b', second), (200, 300), strict=True):
+        path.write_text(f'[{key}]\nzenodo = "10.5281/zenodo.{recid}"\nrequired_by = ["mors"]\n')
+    _install_manifest(monkeypatch, files[0], extra_eps=[('other', lambda: files[1])])
+    root = tmp_path / 'data'
+    folder = root / 'a' / 'b'
+    old = _stamped_version(root, 'a/b/r200' if layout == 'nested pin' else 'a/b', '100')
+    needed = root / 'a' / 'c' / 'r300' / 'data.dat'
+    if layout == 'nested pin':
+        needed = old / 'data.dat'
+    elif layout == 'pin is a folder':
+        needed.parent.parent.mkdir()
+        needed.parent.symlink_to('../b', target_is_directory=True)
+        needed = needed.parent / 'r100' / 'data.dat'
+    elif layout == 'pin path':
+        (folder / 'new').mkdir()
+        (folder / 'new' / 'data.dat').write_bytes(_REFERENCED_BYTES)
+        (folder / 'r200').symlink_to('r100/../new', target_is_directory=True)
+        needed = folder / 'r200' / 'data.dat'
+    else:
+        needed.parent.mkdir(parents=True)
+        needed.write_bytes(_REFERENCED_BYTES)
+    if layout == 'emptied folder':
+        (needed.parent / 'link.dat').symlink_to('../../b/../c/r300/data.dat')
+        needed = needed.parent / 'link.dat'
+    elif layout == 'root path':
+        root = tmp_path / 'link'
+        root.symlink_to('data/a/b/r100/../../..', target_is_directory=True)
+        needed = root / 'a' / 'c' / 'r300' / 'data.dat'
+    content = needed.read_bytes()
+
+    report = apply_prune(plan_prune(root), root) if planned else prune_versions(root, delete=True)
+
+    assert needed.is_file() and needed.read_bytes() == content
+    assert old.is_dir() == (layout != 'emptied folder')
+    [target] = [c for c in report.candidates if c.path.name == 'r100']
+    assert target.state == (REMOVED if layout == 'emptied folder' else REFUSED)
 
 
 @pytest.mark.parametrize('level', ['version', 'subdir'])
