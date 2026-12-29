@@ -18,6 +18,7 @@ import re
 import shutil
 import stat
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 try:
@@ -87,19 +88,54 @@ def _raise_walk_error(exc: OSError) -> None:
     raise exc
 
 
-def _file_stat(path: Path) -> os.stat_result:
-    """Check a file entry without following a link.
+def _checked_tree(
+    directory: Path,
+    *,
+    descend: Callable[[Path], bool] | None = None,
+    reserved: frozenset[str] = frozenset(),
+) -> dict[Path, os.stat_result]:
+    """Collect the root and every entry in scope without descending through links.
+
+    Parameters
+    ----------
+    directory : Path
+        Plain directory to scan.
+    descend : callable, optional
+        Include a directory but omit its contents when this returns false.
+    reserved : frozenset of str
+        Names of directories managed separately by the caller.
 
     Raises
     ------
     OSError
-        If the entry disappeared, cannot be checked or is a directory.
-        A failed type lookup can put a directory in the file list of os.walk.
+        If an entry cannot be checked, changes type, or links to an external directory.
     """
-    info = os.lstat(path)
-    if stat.S_ISDIR(info.st_mode):
-        raise IsADirectoryError(f'{path} was listed as a file but is a directory')
-    return info
+    current = directory
+    try:
+        root = os.lstat(directory)
+        if not stat.S_ISDIR(root.st_mode):
+            raise NotADirectoryError('expected a plain directory')
+        entries = {directory: root}
+        for parent, dirs, files in os.walk(directory, followlinks=False, onerror=_raise_walk_error):
+            children = []
+            for names, is_dir in ((dirs, True), (files, False)):
+                for name in names:
+                    if is_dir and name in reserved:
+                        continue
+                    current = Path(parent) / name
+                    info = os.lstat(current)
+                    if stat.S_ISLNK(info.st_mode):
+                        if _is_directory(current) and not _inside(current, directory):
+                            raise OSError('link to a directory outside the scan')
+                    elif stat.S_ISDIR(info.st_mode) != is_dir:
+                        raise OSError('directory entry type disagrees with lstat')
+                    elif is_dir and (descend is None or descend(current)):
+                        children.append(name)
+                    entries[current] = info
+            dirs[:] = children
+        return entries
+    except OSError as exc:
+        raise OSError(f'incomplete scan at {exc.filename or current}: {exc}') from exc
 
 
 def _dir_size(directory: Path) -> int:
@@ -110,15 +146,9 @@ def _dir_size(directory: Path) -> int:
     OSError
         If the scan cannot account for every entry.
     """
-    total = 0
-    for parent, dirs, files in os.walk(directory, followlinks=False, onerror=_raise_walk_error):
-        current = Path(parent)
-        dirs[:] = [d for d in dirs if stat.S_ISDIR(os.lstat(current / d).st_mode)]
-        for name in files:
-            info = _file_stat(current / name)
-            if stat.S_ISREG(info.st_mode):
-                total += info.st_size
-    return total
+    return sum(
+        info.st_size for info in _checked_tree(directory).values() if stat.S_ISREG(info.st_mode)
+    )
 
 
 def _same_dir(a: Path, b: Path) -> bool:
@@ -202,32 +232,26 @@ def _leaf_problem(
     stamp file below its own top level (``stamp_filename``), no nested entry
     matching ``version_pattern`` (a further version directory this call did
     not expect), and no subdirectory on another filesystem, which ``rmtree``
-    or a move would otherwise empty. Names are checked before descending, and
-    anything unreadable fails closed.
+    or a move would otherwise empty.
 
     Raises
     ------
     OSError
         If an entry cannot be checked.
     """
-    device = os.lstat(path).st_dev
-    for dirpath, dirnames, filenames in os.walk(path, followlinks=False, onerror=_raise_walk_error):
-        current = Path(dirpath)
-        for name in filenames:
-            _file_stat(current / name)
-        if current != path and stamp_filename in filenames:
-            return 'contains a nested stamp'
-        if any(version_pattern.fullmatch(d) for d in dirnames):
-            return 'contains a nested version'
-        keep = []
-        for name in dirnames:
-            st = os.lstat(current / name)
-            if stat.S_ISLNK(st.st_mode):
-                continue
-            if st.st_dev != device:
+    entries = _checked_tree(path)
+    for child, info in entries.items():
+        if child == path:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            if info.st_dev != entries[path].st_dev:
                 return 'contains a mount point'
-            keep.append(name)
-        dirnames[:] = keep
+            if version_pattern.fullmatch(child.name):
+                return 'contains a nested version'
+        elif child.parent != path and child.name == stamp_filename:
+            return 'contains a nested stamp'
+        elif stat.S_ISLNK(info.st_mode) and version_pattern.fullmatch(child.name):
+            return 'contains a nested version'
     return None
 
 
@@ -460,27 +484,25 @@ def _referenced_symlink_targets(referenced: set[Path]) -> tuple[set[Path], str |
     traced, may lead into any candidate, so the caller must not delete or move.
     """
     targets: set[Path] = set()
-    error: str | None = None
-
-    def _capture(exc: OSError) -> None:
-        nonlocal error
-        if error is None:
-            error = str(exc)
-
     for ref in referenced:
-        if not _is_plain_dir(ref):
+        try:
+            os.lstat(ref)
+        except FileNotFoundError:
+            # A manifest can declare a version that has not been fetched.
             continue
-        for dirpath, dirnames, filenames in os.walk(ref, followlinks=False, onerror=_capture):
-            current = Path(dirpath)
-            for name in (*dirnames, *filenames):
-                candidate = current / name
+        except OSError as exc:
+            return set(), f'incomplete scan at {ref}: {exc}'
+        try:
+            entries = _checked_tree(ref)
+        except OSError as exc:
+            return set(), str(exc)
+        for entry, info in entries.items():
+            if stat.S_ISLNK(info.st_mode):
                 try:
-                    if not stat.S_ISLNK(os.lstat(candidate).st_mode):
-                        continue
-                    targets |= _symlink_hops(candidate)
+                    targets.update(_symlink_hops(entry))
                 except OSError as exc:
-                    _capture(exc)
-    return targets, error
+                    return set(), f'incomplete scan at {entry}: {exc}'
+    return targets, None
 
 
 def _inside(path: Path, root: Path) -> bool:

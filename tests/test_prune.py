@@ -1862,8 +1862,9 @@ def test_a_link_through_a_symlinked_dir_inside_a_candidate_protects_it(tmp_path,
 
     report = prune_versions(data_root=root, delete=True)
 
-    [refused] = report.problems
-    assert refused.detail == 'a referenced file symlinks into this directory; not removed'
+    assert str(dirs['superseded'] / 'd') in report.scan_error
+    assert _states(report)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
+    assert not report.removed and not report.ok
     assert (dirs['referenced'] / 'link.dat').read_bytes() == b'outside\n'
 
 
