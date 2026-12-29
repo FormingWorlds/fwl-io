@@ -11,8 +11,9 @@ The fetch order for every file is:
 A fresh interpreter starts in declared order (base URLs, Zenodo, DataverseNL).
 A verified file of at most 64 KiB that takes at least 5 seconds puts its
 provider behind unmarked providers. Larger downloads have no speed test.
-Failed connections, timeouts and HTTP 429 or 5xx put a provider last, unless a
-round tries 2 or more and reaches none. Ties keep the declared order.
+A provider that cannot be reached, times out or returns HTTP 429 or 5xx goes
+last, unless a round tries 2 or more and reaches none. Providers that fail in
+the same round, and other ties, keep the declared order.
 
 Downloads are performed by pooch, which resolves ``doi:`` URLs for Zenodo
 and Dataverse records natively. Files are never written directly to their
@@ -108,17 +109,15 @@ _RESERVED_DIRNAMES = frozenset({_LOCK_DIRNAME, _STAGING_DIRNAME})
 # was transient. The status rules are in transient.is_transient_status.
 _RETRY_BACKOFF_S: tuple[float, ...] = (10.0, 30.0, 60.0)
 
-# Explicit (connect, read) timeout for pooch's downloaders, on DOI and direct URLs alike.
-# The connect limit holds for each address of a host, tried in turn: a silent host
-# with 3 IPv4 addresses costs 30 s. Nothing below this module repeats a request.
+# (connect, read) limits in seconds for pooch, on DOI and direct URLs alike. The connect
+# limit holds for each address of a host in turn, so 3 silent addresses cost 30 s.
 _DOWNLOAD_TIMEOUT_S: tuple[float, float] = (10.0, 60.0)
 
 _NETWORK_NOTE = 'No server could be reached. The network connection of this machine may be down.'
 
 _SLOW_SECONDS = 5.0
 _SMALL_FILE_BYTES = 64 * 1024
-_SLOW = 1
-_UNAVAILABLE = 2
+_SLOW = 1  # unavailable providers rank higher, the last one to fail highest
 _rank: dict[str, int] = {}
 _reported: set[tuple[str, str]] = set()
 
@@ -163,6 +162,11 @@ def _unavailable(exc: Exception) -> bool:
     return isinstance(exc, requests.ConnectionError) and isinstance(
         exc.__context__, ReadTimeoutError
     )
+
+
+def _move_last(providers: set[str]) -> None:
+    """Rank these providers behind all others, and equal among themselves."""
+    _rank.update(dict.fromkeys(providers, max(_rank.values(), default=_SLOW) + 1))
 
 
 def _report_switch(primary: str, used: str) -> None:
@@ -541,7 +545,7 @@ class Fetcher:
                 )
                 time.sleep(delay)
             transient: set[str] = set()
-            demoted: dict[str, int] = {}
+            unavailable: set[str] = set()
             reached = False
             for mirror in sorted(self.mirrors, key=lambda url: _rank.get(providers[url], 0)):
                 if mirror in refused:
@@ -552,7 +556,7 @@ class Fetcher:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
                 except Exception as exc:  # noqa: BLE001 -- classified for retry, tried per mirror
                     if _unavailable(exc):
-                        demoted[provider] = _UNAVAILABLE
+                        unavailable.add(provider)
                     reached = reached or not _no_connection(exc)
                     if getattr(getattr(exc, 'response', None), 'status_code', None) == 403:
                         refused.add(mirror)
@@ -565,13 +569,13 @@ class Fetcher:
                     log.warning('mirror failed for %s: %s', fname, reason)
                     continue
                 elapsed = time.monotonic() - start
-                _rank.update(demoted)
+                _move_last(unavailable)
                 _report_switch(providers[self.mirrors[0]], provider)
                 if elapsed >= _SLOW_SECONDS and Path(got).stat().st_size <= _SMALL_FILE_BYTES:
                     _rank.setdefault(provider, _SLOW)
                 return got, mirror
-            if reached or len(demoted) == 1:
-                _rank.update(demoted)
+            if reached or len(unavailable) == 1:
+                _move_last(unavailable)
             if not transient - refused:
                 break
         if not reached and not refused:
