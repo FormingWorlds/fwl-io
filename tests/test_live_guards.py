@@ -1,5 +1,6 @@
 """Check both live Zenodo tests offline with prescribed replies."""
 
+import ssl
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -144,10 +145,21 @@ def test_a_record_outside_the_communities_fails(check):
     assert reads == [1, 2, 3]
 
 
+def _certificate_error():
+    """Model a certificate failure inside a requests connection error."""
+    return requests.exceptions.SSLError(ssl.SSLCertVerificationError('certificate failed'))
+
+
 @pytest.mark.parametrize(
     'answers, outcome, attempts',
     [
         ([requests.ReadTimeout(), REGISTRY.copy()], nullcontext(), 2),
+        ([_certificate_error(), REGISTRY.copy()], nullcontext(), 2),
+        (
+            [_certificate_error() for _ in range(TRIES)],
+            pytest.raises(AssertionError, match='certificate'),
+            TRIES,
+        ),
         (
             [requests.ReadTimeout()] * TRIES,
             pytest.raises(AssertionError, match='unanswered'),
@@ -172,6 +184,8 @@ def test_a_record_outside_the_communities_fails(check):
     ],
     ids=[
         'recover',
+        'certificate_recovers',
+        'certificate_persists',
         'timeout',
         'missing',
         'withdrawn',
@@ -229,6 +243,9 @@ def _reply(number, registry, community=ACCEPTED):
         (_reply(2, REGISTRY), None),
         (_reply(2, {**REGISTRY, 'c.dat': 'md5:' + '0' * 32}), 'drifted'),
         (_reply(2, REGISTRY, OUTSIDE), 'community'),
+        (_reply(2, {}), 'no files'),
+        ({'id': 2, 'files': [{'key': 'c.dat'}], **ACCEPTED}, 'checksum'),
+        ([], 'zenodo.2'),
         (_http_error(404), '404'),
         (_http_error(401), '401'),
         (_http_error(403, 'application/json'), '403'),
@@ -241,6 +258,9 @@ def _reply(number, registry, community=ACCEPTED):
         'good',
         'checksum',
         'outside',
+        'empty',
+        'no_checksum',
+        'malformed',
         'gone',
         'unauthorised',
         'restricted',
@@ -279,8 +299,9 @@ def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy):
     outcome = pytest.raises(AssertionError, match=fault or 'unanswered')
     with outcome if fault or policy == 'fail' else nullcontext():
         live.test_committed_registries_match_live_zenodo_records()
-    assert reads[:TRIES] == [1] * TRIES and reads[-TRIES:] == [3] * TRIES
-    assert reads.count(2) == (TRIES if isinstance(answer, Exception) and not fault else 1)
+    # After an outage, probe each new DOI once until Zenodo sends a record.
+    recovered = isinstance(answer, dict) and 'files' in answer
+    assert reads == [1] * TRIES + [2] + [3] * (TRIES if recovered else 1)
     text = summary.read_text()
     assert text.startswith('Earlier step\n')
     assert all(pins[i].zenodo in text for i in (0, 2))
@@ -298,7 +319,7 @@ def _selections(doi):
 
 
 @pytest.mark.parametrize('bad_registry', [False, True])
-def test_unanswered_shared_record(monkeypatch, tmp_path, bad_registry):
+def test_unanswered_shared_record(monkeypatch, tmp_path, bad_registry, capsys):
     """Retry a shared DOI once per attempt and still check each local registry."""
     doi = '10.5281/zenodo.5'
     pins = _selections(doi)
@@ -312,10 +333,15 @@ def test_unanswered_shared_record(monkeypatch, tmp_path, bad_registry):
     fetch = Mock(side_effect=requests.Timeout())
     monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
     outcome = pytest.raises(AssertionError, match='invalid registry')
+    # With pytest -s, the test path can precede the warning on the same line.
+    print('tests/test_live.py ', end='')
     with outcome if bad_registry else nullcontext():
         live.test_committed_registries_match_live_zenodo_records()
     assert fetch.call_args_list == [call(doi)] * TRIES
     assert summary.read_text().count(doi) == 1
+    assert any(
+        line.startswith('::warning::1 unanswered') for line in capsys.readouterr().out.splitlines()
+    )
     assert all(pin.registry.call_count == 1 for pin in pins)
 
 

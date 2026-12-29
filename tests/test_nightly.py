@@ -19,6 +19,12 @@ def test_only_monday_warns():
     assert "github.event_name == 'schedule' && github.event.schedule == '17 3 * * 1'" in WORKFLOW
     assert "&& 'warn' || 'fail'" in WORKFLOW
     assert 'workflow_dispatch:' in WORKFLOW
+    assert '    env:\n      FWL_UNANSWERED: ' in WORKFLOW
+    assert (
+        'run: pytest -s tests/test_live.py::test_committed_registries_match_live_zenodo_records'
+        in WORKFLOW
+    )
+    assert 'Check the DataverseNL mirror pins\n        if: ${{ !cancelled() }}' in WORKFLOW
 
 
 @pytest.mark.parametrize('policy', ['warn', 'fail'])
@@ -32,6 +38,8 @@ def test_only_monday_warns():
         (124, ['FAIL a', 'UNCHECKED b']),
         (1, ['UNREACHABLE a', 'FAIL b']),
         (1, ['FAIL a']),
+        (1, ['UNREACHABLE a']),
+        (137, ['UNREACHABLE a']),
         (2, ['unexpected error']),
     ],
 )
