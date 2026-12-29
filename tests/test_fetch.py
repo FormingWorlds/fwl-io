@@ -2198,6 +2198,25 @@ def test_mirror_order_dead_server_after_a_busy_one(mirrors, monkeypatch, replies
     assert mirrors.waits == [10]
 
 
+@pytest.mark.parametrize('sources', [[PRIMARY, SECONDARY], [SECONDARY, PRIMARY]])
+def test_mirror_order_same_round_keeps_declared_order(mirrors, sources):
+    """Two servers that fail in the same round stay equal, whatever their names."""
+    mirrors.replies = [(0, 503)] * 2
+    mirrors.make(base_urls=sources).fetch('a')
+    assert mirrors.calls == [*sources, sources[0]]
+    assert mirrors.waits == [10]
+
+
+def test_mirror_order_last_failure_of_a_slow_server(mirrors):
+    """A slow server that fails goes behind a server that failed before it."""
+    mirrors.replies = [(0, 503), (10, None), (0, 503)]
+    mirrors.make().fetch('a')
+    reverse = {'base_urls': [SECONDARY, PRIMARY]}
+    mirrors.make('next', **reverse).fetch('b')
+    mirrors.make('last', **reverse).fetch('c')
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, PRIMARY, PRIMARY]
+
+
 def test_error_with_one_address_twice(mirrors, monkeypatch):
     """The second attempt at the same address reached the server, so the network works."""
     monkeypatch.setattr('fwl_io.fetch._RETRY_BACKOFF_S', ())
