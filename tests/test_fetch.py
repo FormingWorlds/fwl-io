@@ -1682,3 +1682,369 @@ def test_is_fetched_follows_the_extracted_tree_of_an_archive(http_server, tmp_pa
     assert fetcher.is_fetched()
     (tmp_path / VERSIONED / 'nested' / 'm1p0.txt').unlink()
     assert not fetcher.is_fetched()
+
+
+@pytest.fixture
+def mirrors(monkeypatch, tmp_path):
+    """Serve checked bytes through pooch with a clock local to the fetch module."""
+    import time
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(now=0, waits=[], calls=[], replies=[], body=b'data')
+    fake.monotonic = lambda: fake.now
+    fake.sleep = fake.waits.append
+    fake.time = time.time
+    monkeypatch.setattr('fwl_io.fetch.time', fake)
+
+    def serve(url, output_file, pooch):
+        """Return the next response, or a valid file without delay."""
+        fake.calls.append(url.rsplit('/', 1)[0])
+        delay, answer = fake.replies.pop(0) if fake.replies else (0, None)
+        fake.now += delay
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, int):
+            response = requests.Response()
+            response.status_code = answer
+            raise requests.HTTPError(response=response)
+        Path(output_file).write_bytes(fake.body if answer is None else answer)
+
+    monkeypatch.setattr('fwl_io.fetch.Fetcher._downloader', lambda self, mirror: serve)
+
+    def make(key='demo', **kwargs):
+        """Build a separate dataset that shares the same providers."""
+        digest = hashlib.sha256(fake.body).hexdigest()
+        return create_fetcher(
+            subdir=key,
+            data_root=tmp_path,
+            registry=dict.fromkeys('abc', 'sha256:' + digest),
+            **(kwargs or {'zenodo': ZENODO, 'dataverse': '10.34894/TEST'}),
+        )
+
+    fake.make = make
+    return fake
+
+
+PRIMARY = f'doi:{ZENODO}'
+SECONDARY = 'doi:10.34894/TEST'
+
+
+@pytest.mark.parametrize(
+    'size,delay,switch', [(65536, 5, True), (65537, 20, False), (10, 4.99, False)]
+)
+def test_mirror_order_small_files(mirrors, caplog, size, delay, switch):
+    """Only a slow small file changes the next choice, with one notice per pair."""
+    mirrors.body = b'x' * size
+    mirrors.replies = [(delay, None)]
+    fetcher = mirrors.make()
+    with caplog.at_level(logging.INFO):
+        paths = fetcher.fetch_all()
+        fetcher.fetch_all(offline=True)
+    source = SECONDARY if switch else PRIMARY
+    assert mirrors.calls == [PRIMARY, source, source]
+    assert all(path.read_bytes() == mirrors.body for path in paths)
+    assert fetcher.provenance()[1]['source'] == source + '/'
+    assert caplog.text.count('Using DataverseNL because Zenodo was slow.') == int(switch)
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [requests.ReadTimeout(), requests.ConnectTimeout(), TimeoutError(), 429, 500, 501, 599],
+)
+def test_mirror_order_unavailable(mirrors, failure, caplog):
+    """An unavailable provider goes last across records, even after a slow fallback."""
+    mirrors.replies = [(0, failure), (10, None)]
+    with caplog.at_level(logging.INFO):
+        mirrors.make().fetch('a')
+        mirrors.make('other', zenodo='10.5281/zenodo.123', dataverse='10.34894/B').fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY] + ['doi:10.34894/B'] * 3
+    assert mirrors.waits == []
+    assert caplog.text.count('Using DataverseNL because Zenodo was unavailable.') == 1
+
+
+@pytest.mark.parametrize('answer', [b'corrupt', 404, 408, requests.ConnectionError()])
+def test_mirror_order_ignores_invalid_file(mirrors, answer):
+    """A slow invalid response never counts as a successful slow download."""
+    mirrors.replies = [(20, answer)]
+    assert mirrors.make().fetch('a').read_bytes() == mirrors.body
+    mirrors.make().fetch('b')
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY]
+    assert mirrors.waits == []
+
+
+def test_mirror_order_per_attempt_time(mirrors):
+    """Time spent on a missing file must not count towards the next server's time."""
+    mirrors.replies = [(8, 404), (1, None), (6, None)]
+    paths = mirrors.make().fetch_all()
+    assert all(path.read_bytes() == mirrors.body for path in paths)
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY]
+
+
+def test_mirror_order_both_slow(mirrors):
+    """Equal ranks retain the declared order without a probe."""
+    mirrors.replies = [(20, None)] * 3
+    assert len(mirrors.make().fetch_all()) == 3
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY]
+
+
+@pytest.mark.parametrize(
+    'failure, rounds', [(requests.ReadTimeout(), 4), (429, 4), (501, 1), (b'bad', 1)]
+)
+def test_mirror_order_both_dead(mirrors, failure, rounds):
+    """A source rank never changes the retry budget or permits corrupt placement."""
+    mirrors.replies = [(0, failure)] * 8
+    fetcher = mirrors.make()
+    with pytest.raises(DownloadError):
+        fetcher.fetch('a')
+    assert mirrors.calls == [PRIMARY, SECONDARY] * rounds
+    assert mirrors.waits == ([10, 30, 60] if rounds == 4 else [])
+    assert not (fetcher.target_dir / 'a').exists()
+
+
+def test_mirror_order_single_source_and_archive(mirrors, tmp_path):
+    """A sole source remains usable and a later archive inherits its rank."""
+    mirrors.replies = [(20, None)]
+    mirrors.make(zenodo=ZENODO).fetch_all()
+    assert mirrors.calls == [PRIMARY] * 3
+    registry = _serve_archive(tmp_path, 'data.zip', ARCHIVE_MEMBERS, 'zip')
+    mirrors.body = (tmp_path / 'data.zip').read_bytes()
+    archive = create_fetcher(
+        subdir='archive',
+        registry=registry,
+        data_root=tmp_path,
+        zenodo=ZENODO,
+        dataverse='10.34894/TEST',
+        extract='zip',
+    )
+    assert len(archive.fetch_all()) == 2
+    assert mirrors.calls == [PRIMARY] * 3 + [SECONDARY]
+
+
+@pytest.mark.parametrize('scheme, port', [('http', 80), ('https', 443)])
+@pytest.mark.parametrize('alternate', ['b.invalid', 'a.invalid:8443'])
+def test_mirror_order_direct_urls(mirrors, caplog, alternate, scheme, port):
+    """Use the origin across paths and omit credentials from the switch notice."""
+    mirrors.replies = [(0, 503)]
+    urls = [f'{scheme}://test:secret@a.invalid:{port}/one', f'{scheme}://{alternate}/data']
+    with caplog.at_level(logging.INFO):
+        mirrors.make(base_urls=urls).fetch('a')
+        mirrors.make('next', base_urls=[f'{scheme}://a.invalid/two', urls[1]]).fetch('b')
+    assert mirrors.calls == [*urls, urls[1]]
+    notices = [r.message for r in caplog.records if r.message.startswith('Using ')]
+    assert len(notices) == 1 and alternate in notices[0]
+    assert 'secret' not in notices[0]
+
+
+def test_mirror_order_distinguishes_schemes(mirrors):
+    """A failure on HTTP leaves HTTPS available on the same host and port."""
+    mirrors.replies = [(0, 503)]
+    sources = ['http://a.invalid:8080', 'https://a.invalid:8080']
+    paths = mirrors.make(base_urls=sources).fetch_all()
+    assert all(path.read_bytes() == mirrors.body for path in paths)
+    assert mirrors.calls == [*sources, sources[1], sources[1]]
+
+
+def test_mirror_order_stream_timeout(mirrors):
+    """Requests can wrap a read timeout while it streams a response body."""
+    from urllib3.exceptions import ReadTimeoutError
+
+    failure = requests.ConnectionError()
+    failure.__context__ = ReadTimeoutError(None, None, 'read timeout')
+    mirrors.replies = [(0, failure)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == []
+
+
+def test_mirror_order_alternate_fails(mirrors):
+    """A bad copy on the preferred mirror still falls back to the slow primary."""
+    mirrors.replies = [(10, None), (0, b'bad')]
+    paths = mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY]
+    assert all(path.read_bytes() == mirrors.body for path in paths)
+
+
+def test_mirror_order_403_across_rounds(mirrors, caplog):
+    """Retry only the second host when the first refused and the second timed out."""
+    mirrors.replies = [(0, 403), (0, requests.Timeout())]
+    assert mirrors.make().fetch('a').read_bytes() == mirrors.body
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == [10]
+    assert 'host refused' in caplog.text and 'temporary' in caplog.text
+
+
+HOST = 'https://data.example.org'
+
+
+@pytest.mark.parametrize(
+    'names, replies, calls, waits',
+    [
+        ('ab', [403], 'ab', []),
+        ('ab', [requests.Timeout(), 403], 'aba', [10]),
+        ('aa', [requests.Timeout(), 403], 'aa', None),
+        ('ab', [403, 403], 'ab', None),
+    ],
+    ids=['second address', 'retry the first', 'one address twice', 'both refused'],
+)
+def test_mirror_order_403_per_address(mirrors, names, replies, calls, waits):
+    """HTTP 403 excludes one address of a host; with none left the fetch fails without a wait."""
+    mirrors.replies = [(0, reply) for reply in replies]
+    fetcher = mirrors.make(base_urls=[f'{HOST}/{name}' for name in names])
+    if waits is None:
+        with pytest.raises(DownloadError, match='host refused'):
+            fetcher.fetch('a')
+    else:
+        assert fetcher.fetch('a').read_bytes() == mirrors.body
+    assert mirrors.calls == [f'{HOST}/{name}' for name in calls]
+    assert mirrors.waits == (waits or [])
+
+
+def test_mirror_order_final_error_keeps_403(mirrors):
+    """The error after the last round names the refusal of the first round and the timeouts."""
+    mirrors.replies = [(0, 403)] + [(0, requests.Timeout('read timed out'))] * 4
+    with pytest.raises(DownloadError) as failure:
+        mirrors.make().fetch('a')
+    assert mirrors.calls == [PRIMARY] + [SECONDARY] * 4
+    assert mirrors.waits == [10, 30, 60]
+    lines = str(failure.value).splitlines()[1:]
+    assert [line.split(': ')[0] for line in lines] == [f'{PRIMARY}/', f'{SECONDARY}/']
+    assert 'HTTP 403 host refused' in lines[0] and 'read timed out' in lines[1]
+
+
+@pytest.mark.parametrize('status', [400, 401, 403, 404, 408, 410, 429, 500, 501, 503, 505, 599])
+@pytest.mark.parametrize('body', [b'{}', b'<html>error</html>'], ids=['json', 'html'])
+@pytest.mark.parametrize(
+    'doi, landing',
+    [
+        (PRIMARY, f'https://zenodo.org/records/{RECID}'),
+        (SECONDARY, 'https://dataverse.nl/dataset.xhtml'),
+    ],
+)
+def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status, body):
+    """The real DOI downloader must see an HTTP failure before it parses metadata."""
+    urls = []
+    metadata = []
+    alternate = 'https://other.invalid/'
+
+    def send(self, request, **kwargs):
+        """Resolve the DOI, refuse its API request and serve the other mirror."""
+        urls.append(request.url)
+        response = requests.Response()
+        response.status_code = 200
+        response.url = request.url
+        response.raw = io.BytesIO(b'data')
+        if request.url.startswith('https://doi.org/'):
+            response.url = landing
+        elif '/api/' in request.url:
+            response.status_code = status
+            response.raw = io.BytesIO(body)
+            response.headers['Content-Type'] = (
+                'text/html' if body.startswith(b'<') else 'application/json'
+            )
+            metadata.append(response.raw)
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', send)
+    digest = 'sha256:' + hashlib.sha256(b'data').hexdigest()
+    fetcher = create_fetcher(
+        subdir=SUBDIR,
+        registry=dict.fromkeys('ab', digest),
+        base_urls=[doi, alternate],
+        data_root=tmp_path,
+    )
+    fetcher.fetch('a')
+    fetcher.fetch('b')
+    assert '/api/' in urls[1]
+    assert urls[2] == alternate + 'a'
+    assert urls[3:] == (urls[:2] if status in (400, 401, 403, 404, 408, 410) else []) + [
+        alternate + 'b'
+    ]
+
+    waits = []
+    monkeypatch.setattr('time.sleep', waits.append)
+    only = _fetcher(doi, {'c': digest}, tmp_path)
+    urls.clear()
+    with pytest.raises(DownloadError, match="could not obtain 'c' from any mirror") as failure:
+        only.fetch('c')
+    assert waits == ([10, 30, 60] if status in (408, 429, 500, 503, 599) else [])
+    assert len(urls) == 2 * (1 + len(waits))
+    assert urls == urls[:2] * (1 + len(waits))
+    assert f'{status} ' in str(failure.value)
+    assert metadata and all(stream.closed for stream in metadata)
+    if status == 403:
+        assert 'host refused' in str(failure.value) and 'temporary' in str(failure.value)
+
+
+def test_mirror_order_worst_rank(mirrors):
+    """A slow success cannot improve an unavailable server's rank."""
+    mirrors.replies = [(0, 503), (10, None), (0, b'bad'), (10, None)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, PRIMARY, SECONDARY]
+    assert mirrors.waits == []
+
+
+def test_mirror_order_failure_after_slow_reply(mirrors):
+    """A 503 ranks the first server below the second even when both are slow."""
+    mirrors.replies = [(6, None), (0, 404), (0, 503), (7, None)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == [10]
+
+
+def test_mirror_order_retry(mirrors):
+    """The next round uses the ranks from the failed round."""
+    mirrors.replies = [(0, 429), (0, 408)]
+    mirrors.make().fetch('a')
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == [10]
+
+
+def test_mirror_order_notice_on_fallback(mirrors, caplog):
+    """A checksum fallback to a lower ranked server is not a switch due to speed."""
+    mirrors.replies = [(10, None), (0, 503), (0, None), (0, b'bad')]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, PRIMARY, SECONDARY]
+    assert 'Using DataverseNL' not in caplog.text
+
+
+def test_mirror_order_doi_prefix(mirrors, caplog):
+    """An optional DOI scheme must not merge providers with different prefixes."""
+    mirrors.replies = [(0, 503)]
+    mirrors.make(zenodo=PRIMARY, dataverse='doi:10.7910/DVN/X').fetch('a')
+    mirrors.make('next', zenodo=ZENODO, dataverse='10.34894/B').fetch('b')
+    assert mirrors.calls == [PRIMARY, 'doi:10.7910/DVN/X', 'doi:10.34894/B']
+    assert 'Using 10.7910 because Zenodo was unavailable.' in caplog.text
+    assert caplog.text.count('Using DataverseNL because Zenodo was unavailable.') == 1
+
+
+def test_mirror_order_notices_for_one_destination(mirrors, caplog):
+    """Switches from two different providers each identify the failed source."""
+    mirrors.replies = [(0, 503), (0, None), (0, 503)]
+    mirrors.make().fetch('a')
+    mirrors.make('next', base_urls=['https://other.invalid', SECONDARY]).fetch('b')
+    assert mirrors.calls == [PRIMARY, SECONDARY, 'https://other.invalid', SECONDARY]
+    notices = [r.message for r in caplog.records if r.message.startswith('Using ')]
+    assert notices == [
+        'Using DataverseNL because Zenodo was unavailable.',
+        'Using DataverseNL because https://other.invalid:443 was unavailable.',
+    ]
+
+
+def test_mirror_order_bad_port(mirrors):
+    """An invalid port does not prevent an attempt on the next mirror."""
+    mirrors.replies = [(0, ValueError('invalid port'))]
+    urls = ['https://a.invalid:bad', 'https://b.invalid']
+    try:
+        path = mirrors.make(base_urls=urls).fetch('a')
+    finally:
+        assert mirrors.calls == urls
+    assert path.read_bytes() == mirrors.body
+
+
+def test_mirror_order_dataverse_providers(mirrors):
+    """A 503 at another Dataverse installation leaves DataverseNL unmarked."""
+    mirrors.replies = [(0, 503), (0, 503), (0, None)]
+    mirrors.make(zenodo=ZENODO, dataverse='10.7910/DVN/X').fetch('a')
+    mirrors.make('next').fetch('b')
+    assert mirrors.calls == [PRIMARY, 'doi:10.7910/DVN/X', PRIMARY, SECONDARY]
+    assert mirrors.waits == [10]

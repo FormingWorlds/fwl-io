@@ -17,7 +17,7 @@ The steps that you cannot run here are marked **Not run here**: the upload to Ze
 | Registry | The file `<dataset key>.registry.txt` beside the manifest, with the name and the checksum of each file. `fwl-io sync` writes it. |
 | Pin | A DOI written in the manifest. The `zenodo` line pins one version of a Zenodo record; the `dataverse` line pins one mirror. |
 | Entry point | The line in the `pyproject.toml` of a package, in the group `fwl_io.manifests`, through which fwl-io finds the manifest of that package once the package is installed. |
-| DataverseNL | The data repository at dataverse.nl that holds the mirrors, the second download source. |
+| DataverseNL | The data repository at dataverse.nl that holds the mirrors, an alternative download source. |
 | Collection | The place on DataverseNL that holds the mirror datasets. For the Proteus Framework its name is `Proteus_Fr`. |
 | Draft | A dataset on DataverseNL that is not published: only people with access to the collection see it. |
 
@@ -186,7 +186,7 @@ demo.melting_curves: 2 file(s)
 
 In your output, `<FWL_DATA>` is the full path of your `data` directory and `<random name>` is a temporary directory, another one for each file. Each file is downloaded there, compared with its checksum in the registry, and moved into place.
 
-When Zenodo is slow, lines that start with `mirror failed for` and `retrying` come between these lines: the fetch tries each file up to 4 times, and it passes when its last line is `demo.melting_curves: 2 file(s)`. When the fetch prints `no data root configured: set the FWL_DATA environment variable or pass an explicit data_root path`, your shell has no `FWL_DATA`: run the `export` line of step 1 in `fwl-tutorial`, then fetch again.
+If a download fails, you can also see `mirror failed for`. If all servers fail and at least one failure is transient, `retrying` announces another round. The fetch makes up to 4 rounds per file. The last line of a successful run is `demo.melting_curves: 2 file(s)`. When the fetch prints `no data root configured: set the FWL_DATA environment variable or pass an explicit data_root path`, your shell has no `FWL_DATA`: run the `export` line of step 1 in `fwl-tutorial`, then fetch again.
 
 The files are in a directory named for the Zenodo record:
 
@@ -226,7 +226,7 @@ The dataset works with Zenodo as its one source. Steps 7 to 9 give it a second s
 
 ## 7. Try the mirror without a write
 
-A mirror is a copy of the record on DataverseNL, which a fetch uses when Zenodo does not answer. `Proteus_Fr` is the collection of the Proteus Framework there. The command that creates one has a dry run, which downloads the files and builds the metadata and stops before it writes to DataverseNL. It needs no token:
+A mirror is a copy of the record on DataverseNL, which a fetch can [try first](../Explanations/design.md#download-order) when Zenodo is slow or unavailable. `Proteus_Fr` is the collection of the Proteus Framework there. The command that creates one has a dry run, which downloads the files and builds the metadata and stops before it writes to DataverseNL. It needs no token:
 
 ```bash
 fwl-io mirror 10.5281/zenodo.15728072 --collection Proteus_Fr --dry-run

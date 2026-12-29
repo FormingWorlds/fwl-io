@@ -22,9 +22,27 @@ Manifests must pin Zenodo version DOIs. `fwl-io sync` rejects concept DOIs, whic
 
 ## Zenodo required, Dataverse as mirror
 
-Every dataset requires a Zenodo version DOI; Dataverse is an optional second download source tried when Zenodo fails.
+Every dataset requires a Zenodo version DOI. A DataverseNL pin gives the same dataset another download source.
 
 *Why*: registries are generated from the Zenodo record, so Zenodo is the source of truth for names and checksums. The mirror must host byte-identical files (tabular ingest disabled). Checksums are whatever Zenodo publishes for the record, md5 today; a mirror is therefore protection against outages, not a second authority.
+
+## Download order
+
+A delay on one small file can repeat for every file in a dataset. A fresh Python interpreter tries Zenodo before DataverseNL. For later files, even in a different dataset, the process can try DataverseNL first. Each new `fwl-io` command starts again with the declared order. A dataset with one server always uses it.
+
+The process times each attempt, including DOI resolution and the checksum test. It sends no speed probes. During each round of attempts, it tries each server at most once, in this order.
+
+1. Servers that meet neither condition below.
+2. Slow servers. A verified file of at most 64 KiB that takes at least 5 seconds counts as slow. Larger files have no speed test.
+3. Servers that gave a connection or read timeout, HTTP 429 or any HTTP 5xx response, even for a large file.
+
+A connection or read timeout, HTTP 429 or HTTP 5xx during DOI resolution counts against the provider of that DOI. A refused connection or HTTP 408 can trigger a retry without a change of order.
+
+A server can move down this list but never back up during the same process. Servers in the same group keep their declared order. If both servers time out, Zenodo comes first again. A forked child inherits the order from its parent.
+
+The first successful switch to a preferred server produces a notice such as `Using DataverseNL because Zenodo was slow.` It appears once per pair of servers. Processes that need the same file share its download lock.
+
+A slow file that passes the checksum test is kept. If an attempt fails, the next server gets a turn immediately. A checksum mismatch alone does not affect the order. If an address returns HTTP 403, the fetch skips that address for the rest of this file download. Another address on the same host still gets its turn, and the next file can use the refused address again.
 
 ## FWL_DATA is required
 

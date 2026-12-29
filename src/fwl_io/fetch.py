@@ -6,8 +6,12 @@ The fetch order for every file is:
 2. The file exists in the read-only shared cache (``FWL_DATA_CACHE``) with a
    matching checksum and is copied into the data root atomically.
 3. Offline mode is active: raise ``OfflineDataError``.
-4. Download from each mirror in turn (Zenodo first, then Dataverse), verify
-   the checksum, and move the file into place atomically.
+4. Try mirrors in order, verify the checksum and place the file atomically.
+
+A fresh interpreter starts in declared order (base URLs, Zenodo, DataverseNL).
+A verified file of at most 64 KiB that takes at least 5 seconds puts its
+provider behind unmarked providers. Larger downloads have no speed test.
+Timeouts and HTTP 429 or 5xx put a provider last. Ties keep the declared order.
 
 Downloads are performed by pooch, which resolves ``doi:`` URLs for Zenodo
 and Dataverse records natively. Files are never written directly to their
@@ -21,8 +25,9 @@ tree, full disk) are reported as distinct errors: a permission problem on
 the data root is never disguised as a download problem.
 
 A transient transport failure (a read or connect timeout, a dropped or reset
-connection, or a 429 or transient 5xx server response) is retried: every mirror is tried
-once per round, and the whole set is retried on a short backoff schedule when a
+connection, HTTP 408, 429 or a transient 5xx) allows a retry. Each mirror is tried
+at most once per round. An address that returns HTTP 403 is skipped for this file.
+The other mirrors are retried on a short backoff schedule when a
 round ends with no success and at least one transient failure. A round whose
 failures are all permanent (a 404 or a checksum mismatch) stops the retries at
 once. Every request carries an explicit connect and read timeout, so a stalled
@@ -66,9 +71,12 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pooch
+import requests
 from filelock import FileLock, Timeout
+from urllib3.exceptions import ReadTimeoutError
 
 from fwl_io.archive import ARCHIVE_KINDS, extract_archive
 from fwl_io.doi import zenodo_record_id
@@ -95,12 +103,8 @@ _STAMP_SCHEMA = 1
 #: without also being covered there.
 _RESERVED_DIRNAMES = frozenset({_LOCK_DIRNAME, _STAGING_DIRNAME})
 
-# Bounded retry for transient transport failures. Each entry is the wait in
-# seconds before the corresponding retry round, so the tuple length is the
-# number of retry rounds after the first. Every mirror is tried once per round;
-# the set is retried only when a round has at least one transient failure and no
-# success. A read timeout, a dropped connection, or a 429/5xx response is retried
-# on this schedule; a 404 or a checksum mismatch is permanent and is not retried.
+# Wait before each new round if no mirror succeeded and at least one failure
+# was transient. The status rules are in transient.is_transient_status.
 _RETRY_BACKOFF_S: tuple[float, ...] = (10.0, 30.0, 60.0)
 
 # Explicit (connect, read) timeout handed to pooch's downloaders, so a mirror
@@ -108,6 +112,52 @@ _RETRY_BACKOFF_S: tuple[float, ...] = (10.0, 30.0, 60.0)
 # instead of inheriting pooch's scalar default. Applied to the DOI and
 # direct-URL paths alike.
 _DOWNLOAD_TIMEOUT_S: tuple[float, float] = (10.0, 60.0)
+
+_SLOW_SECONDS = 5.0
+_SMALL_FILE_BYTES = 64 * 1024
+_SLOW = 1
+_UNAVAILABLE = 2
+_rank: dict[str, int] = {}
+_reported: set[tuple[str, str]] = set()
+
+
+def _provider(mirror: str) -> str:
+    """Identify a DOI provider across records or a direct origin without credentials."""
+    if mirror.startswith('doi:'):
+        prefix = mirror[4:].partition('/')[0]
+        return {'10.5281': 'Zenodo', '10.34894': 'DataverseNL'}.get(prefix, prefix)
+    try:
+        url = urlsplit(mirror)
+        port = url.port or {'http': 80, 'https': 443}.get(url.scheme)
+    except ValueError:
+        return 'invalid URL'
+    return f'{url.scheme}://{url.hostname}:{port}'
+
+
+def _check_doi_status(response: requests.Response, **kwargs) -> None:
+    """Close an HTTP error response and raise before pooch parses its body."""
+    if 400 <= response.status_code < 600:
+        response.close()
+        response.raise_for_status()
+
+
+def _unavailable(exc: Exception) -> bool:
+    """Return whether this failure moves the provider behind slow servers."""
+    status = getattr(getattr(exc, 'response', None), 'status_code', None)
+    if isinstance(status, int):
+        return status == 429 or 500 <= status < 600
+    # Requests wraps a timeout during a streamed read in ConnectionError.
+    return isinstance(exc, (requests.Timeout, TimeoutError)) or (
+        isinstance(exc, requests.ConnectionError) and isinstance(exc.__context__, ReadTimeoutError)
+    )
+
+
+def _report_switch(primary: str, used: str) -> None:
+    """Report a successful switch once per provider pair."""
+    if _rank.get(used, 0) < _rank.get(primary, 0) and (primary, used) not in _reported:
+        _reported.add((primary, used))
+        reason = 'slow' if _rank[primary] == _SLOW else 'unavailable'
+        log.warning('Using %s because %s was %s.', used, primary, reason)
 
 
 def _fwl_io_version() -> str:
@@ -275,9 +325,9 @@ class Fetcher:
         if base_urls:
             self.mirrors.extend(url if url.endswith('/') else url + '/' for url in base_urls)
         if zenodo:
-            self.mirrors.append(f'doi:{zenodo}/')
+            self.mirrors.append(f'doi:{zenodo.removeprefix("doi:")}/')
         if dataverse:
-            self.mirrors.append(f'doi:{dataverse}/')
+            self.mirrors.append(f'doi:{dataverse.removeprefix("doi:")}/')
         if not self.mirrors:
             raise ValueError('no data source: provide zenodo, dataverse, or base_urls')
 
@@ -425,7 +475,11 @@ class Fetcher:
         """
         progressbar = self.progress and _progressbar_supported()
         if mirror.startswith('doi:'):
-            return pooch.DOIDownloader(progressbar=progressbar, timeout=_DOWNLOAD_TIMEOUT_S)
+            return pooch.DOIDownloader(
+                progressbar=progressbar,
+                timeout=_DOWNLOAD_TIMEOUT_S,
+                hooks={'response': _check_doi_status},
+            )
         return pooch.HTTPDownloader(progressbar=progressbar, timeout=_DOWNLOAD_TIMEOUT_S)
 
     def _retrieve_once(self, mirror: str, fname: str, known_hash: str, into_dir: Path) -> str:
@@ -448,16 +502,18 @@ class Fetcher:
     ) -> tuple[str, str]:
         """Download and checksum-verify ``fname`` into ``into_dir``.
 
-        Each round tries every mirror once (Zenodo first, then Dataverse), so a
+        Each round tries each mirror at most once in the current order, so a
         transient failure on one mirror falls over to the next at once rather
         than waiting out the backoff. When a round ends with no success and at
         least one transient failure, the loop waits ``_RETRY_BACKOFF_S`` and
-        tries the whole set again; a round whose failures are all permanent (a
-        404 or a checksum mismatch on every mirror) stops immediately. Returns
+        tries again, except at addresses that refused this file with HTTP 403.
+        A round with no transient failure at a remaining address stops immediately. Returns
         ``(local_path, mirror)`` on success and raises :class:`DownloadError`
         when no mirror serves the file.
         """
-        errors: list[str] = []
+        providers = {url: _provider(url) for url in self.mirrors}
+        errors: dict[str, str] = {}
+        refused: set[str] = set()
         rounds = (0.0, *_RETRY_BACKOFF_S)
         for round_idx, delay in enumerate(rounds):
             if delay:
@@ -469,20 +525,37 @@ class Fetcher:
                     len(rounds),
                 )
                 time.sleep(delay)
-            errors = []
-            retriable = False
-            for mirror in self.mirrors:
+            transient: set[str] = set()
+            for mirror in sorted(self.mirrors, key=lambda url: _rank.get(providers[url], 0)):
+                if mirror in refused:
+                    continue
+                provider = providers[mirror]
+                start = time.monotonic()
                 try:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
                 except Exception as exc:  # noqa: BLE001 -- classified for retry, tried per mirror
-                    errors.append(f'{mirror}: {exc}')
-                    retriable = retriable or is_transient(exc)
-                    log.warning('mirror failed for %s: %s', fname, exc)
+                    if _unavailable(exc):
+                        _rank[provider] = _UNAVAILABLE
+                    if getattr(getattr(exc, 'response', None), 'status_code', None) == 403:
+                        refused.add(mirror)
+                        reason = 'HTTP 403 host refused the request. This can be temporary.'
+                    else:
+                        reason = str(exc)
+                        if is_transient(exc):
+                            transient.add(mirror)
+                    errors[mirror] = f'{mirror}: {reason}'
+                    log.warning('mirror failed for %s: %s', fname, reason)
                     continue
+                elapsed = time.monotonic() - start
+                _report_switch(providers[self.mirrors[0]], provider)
+                if elapsed >= _SLOW_SECONDS and Path(got).stat().st_size <= _SMALL_FILE_BYTES:
+                    _rank.setdefault(provider, _SLOW)
                 return got, mirror
-            if not retriable:
+            if not transient - refused:
                 break
-        raise DownloadError(f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors))
+        raise DownloadError(
+            f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors.values())
+        )
 
     def _download(self, fname: str, known_hash: str, target: Path) -> Path:
         staging = self._staging_dir()
@@ -864,7 +937,7 @@ def create_fetcher(
     registry : dict | str | Path | None
         Name-to-hash mapping, or the path of a committed registry file.
     base_urls : list[str] | None
-        Direct base URLs, tried before the DOI mirrors (used in tests and for
+        Direct base URLs, initially ahead of DOI mirrors (used in tests and for
         non-DOI sources).
     data_root : str | Path | None
         Override for the data root; defaults to the resolved FWL_DATA tree.

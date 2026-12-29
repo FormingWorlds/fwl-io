@@ -21,7 +21,7 @@ fwl-io fetch --key atmos_clim.spectral_files.dayspring.48
 fwl-io fetch --key star.spectra.solar
 ```
 
-Each file is checked against the registry. When Zenodo does not answer, the file comes from the DataverseNL mirror of the dataset, for a dataset whose manifest entry has a `dataverse` pin (both examples here have one). A file already in place is not downloaded again, so the command is safe to repeat, for example at the start of every job. On a compute node without internet, run it on a login node first; see [Run on clusters](clusters.md).
+Each file is checked against the registry. The `dataverse` pin in each example lets fwl-io use the mirror. The [download order](../Explanations/design.md#download-order) can favour DataverseNL when Zenodo is slow or unavailable. A file already in place is not downloaded again, so the command is safe to repeat, for example at the start of every job. On a compute node without internet, run it on a login node first; see [Run on clusters](clusters.md).
 
 ## 3. Get the path
 

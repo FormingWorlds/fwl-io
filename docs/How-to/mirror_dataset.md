@@ -1,10 +1,10 @@
 # Mirror a deposit to Dataverse
 
-Zenodo is the primary source of every dataset. DataverseNL is a download mirror: the second link in the fetch fallback chain, so a dataset stays reachable when Zenodo is unavailable. This guide covers mirroring one pinned Zenodo deposit into the Proteus Framework collection. It is written for the maintainer who runs the workflows; a dataset owner who needs a mirror starts at [A mirror for my dataset](update_dataset.md#a-mirror-for-my-dataset).
+Zenodo is the primary source of every dataset. DataverseNL hosts a mirror that can [take priority](../Explanations/design.md#download-order) when Zenodo is slow or unavailable. This guide covers mirroring one pinned Zenodo deposit into the Proteus Framework collection. It is written for the maintainer who runs the workflows; a dataset owner who needs a mirror starts at [A mirror for my dataset](update_dataset.md#a-mirror-for-my-dataset).
 
 ## When to mirror
 
-Mirror a version of a Zenodo record that a manifest pins, or will pin, when you want a second download source for it. The record must be an accepted record of a community of the framework ([the rule](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)); the mirror needs only its version DOI. A dataset that lists only a `zenodo` DOI works, but is single-sourced; adding a `dataverse` DOI makes the fetch chain fall back to the mirror. A mirror is a copy of one Zenodo version: a new version of the record needs a new mirror dataset and a new pin (see [What happens to the mirror](update_dataset.md#what-happens-to-the-mirror)).
+Mirror a version of a Zenodo record that a manifest pins, or will pin, when you want a second download source for it. The record must be an accepted record of a community of the framework ([the rule](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo)); the mirror needs only its version DOI. A dataset with only a `zenodo` DOI uses Zenodo alone. A `dataverse` DOI lets a fetch use the mirror too. A mirror is a copy of one Zenodo version: a new version of the record needs a new mirror dataset and a new pin (see [What happens to the mirror](update_dataset.md#what-happens-to-the-mirror)).
 
 ## Running the mirror
 

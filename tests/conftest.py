@@ -54,6 +54,8 @@ def sample_files(http_server):
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """Isolate every test from the user's real data environment."""
+    monkeypatch.setattr('fwl_io.fetch._rank', {})
+    monkeypatch.setattr('fwl_io.fetch._reported', set())
     monkeypatch.delenv('FWL_DATA', raising=False)
     monkeypatch.delenv('FWL_DATA_CACHE', raising=False)
     monkeypatch.delenv('FWL_IO_OFFLINE', raising=False)

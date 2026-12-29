@@ -1,7 +1,7 @@
 """Mirror a pinned Zenodo deposit to a Dataverse.nl collection.
 
-Zenodo is the primary source of every dataset; Dataverse is a download
-mirror used as the second link in the fetch fallback chain. :func:`mirror_to_dataverse`
+Dataverse hosts a copy of the Zenodo deposit that a fetch can use
+in place of the original. :func:`mirror_to_dataverse`
 takes a Zenodo version DOI, downloads and checksum-verifies its files, then
 creates a matching Dataverse dataset, uploads the files byte-identically,
 and (optionally) publishes it, printing the Dataverse DOI to add to the
