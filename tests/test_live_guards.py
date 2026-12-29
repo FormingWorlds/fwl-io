@@ -255,6 +255,7 @@ def _reply(number, registry, community=ACCEPTED):
         (_reply(2, {**REGISTRY, 'c.dat': 'md5:' + '0' * 32}), 'drifted'),
         (_reply(2, REGISTRY, OUTSIDE), 'community'),
         (_reply(2, {}), 'no files'),
+        (_reply(2, {None: REGISTRY['c.dat']}), 'file name'),
         ({'id': 2, 'files': [{'key': 'c.dat'}], **ACCEPTED}, 'checksum'),
         ([], 'zenodo.2'),
         ({'id': 2, 'files': [None], **ACCEPTED}, 'zenodo.2'),
@@ -278,6 +279,7 @@ def _reply(number, registry, community=ACCEPTED):
         'checksum',
         'outside',
         'empty',
+        'invalid_name',
         'no_checksum',
         'malformed',
         'invalid_file',
@@ -319,8 +321,11 @@ def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy, c
 
     monkeypatch.setattr(requests, 'get', get)
     outcome = pytest.raises(AssertionError, match=fault or 'unanswered')
-    with outcome if fault or policy == 'fail' else nullcontext() as error:
-        live.test_committed_registries_match_live_zenodo_records()
+    try:
+        with outcome if fault or policy == 'fail' else nullcontext() as error:
+            live.test_committed_registries_match_live_zenodo_records()
+    finally:
+        assert 3 in reads, 'a faulty reply must not stop checks of later records'
     if policy == 'fail':
         assert all(pins[i].zenodo in str(error.value) for i in (0, 2))
     # After retries fail, try each later DOI once for that class of error.
@@ -330,7 +335,7 @@ def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy, c
     assert ('::warning::' in capsys.readouterr().out) == (policy == 'warn')
     text = summary.read_text()
     assert text.startswith('Earlier step\n')
-    assert all(pins[i].zenodo in text for i in (0, 2))
+    assert all(f'- {pins[i].zenodo} ' in text for i in (0, 2))
     assert (pins[1].zenodo in text) == (isinstance(answer, Exception) and not fault)
 
 
@@ -361,6 +366,41 @@ def test_certificate_retries_during_an_outage(monkeypatch, recovers):
     assert not list(fetch.side_effect)
 
 
+@pytest.mark.parametrize('first, counts', [(_http_error(401), (1, TRIES)), (REFUSED, (TRIES, 1))])
+def test_retry_limit_depends_on_first_failure(monkeypatch, first, counts):
+    """Only an outage suppresses retries for a later record."""
+    pins = [
+        SimpleNamespace(zenodo=str(i), key=str(i), files=None, registry=REGISTRY.copy)
+        for i in range(2)
+    ]
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    monkeypatch.delenv('FWL_UNANSWERED', raising=False)
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+    monkeypatch.setattr(live.time, 'sleep', lambda seconds: None)
+
+    def refuse(doi):
+        """Return the chosen error, then a timeout on the second record."""
+        raise first if doi == '0' else requests.Timeout()
+
+    fetch = Mock(side_effect=refuse)
+    monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
+    with pytest.raises(AssertionError, match='unanswered'):
+        live.test_committed_registries_match_live_zenodo_records()
+    assert fetch.call_args_list == [call('0')] * counts[0] + [call('1')] * counts[1]
+
+
+def test_wrong_community_and_file_changes_are_both_reported(monkeypatch):
+    """Report only the added and missing files despite a membership failure."""
+    pin = SimpleNamespace(zenodo='1', key='demo', files=None, registry=REGISTRY.copy)
+    reply = _reply(1, {'c.dat': REGISTRY['c.dat'], 'e.dat': REGISTRY['d.dat']}, OUTSIDE)
+    monkeypatch.setattr(live, 'load_manifest', lambda path: [pin])
+    monkeypatch.setattr(live, 'fetch_zenodo_record', lambda doi: reply)
+    with pytest.raises(AssertionError, match='outside a framework community') as fault:
+        live.test_committed_registries_match_live_zenodo_records()
+    assert "['d.dat', 'e.dat']" in str(fault.value)
+    assert 'c.dat' not in str(fault.value)
+
+
 def _selections(doi):
     """Select one file per dataset from the same record."""
     return [
@@ -388,10 +428,12 @@ def test_unanswered_shared_record(monkeypatch, tmp_path, bad_registry, capsys):
     outcome = pytest.raises(AssertionError, match='invalid registry')
     # With pytest -s, the test path can precede the warning on the same line.
     print('tests/test_live.py ', end='')
-    with outcome if bad_registry else nullcontext():
-        live.test_committed_registries_match_live_zenodo_records()
+    try:
+        with outcome if bad_registry else nullcontext():
+            live.test_committed_registries_match_live_zenodo_records()
+    finally:
+        assert summary.exists() and summary.read_text().count(doi) == 1
     assert fetch.call_args_list == [call(doi)] * TRIES
-    assert summary.read_text().count(doi) == 1
     assert any(
         line.startswith('::warning::1 unanswered') for line in capsys.readouterr().out.splitlines()
     )
