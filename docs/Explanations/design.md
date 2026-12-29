@@ -42,7 +42,7 @@ A server can move down this list but never back up during the same process. Serv
 
 The first successful switch to a preferred server produces a notice such as `Using DataverseNL because Zenodo was slow.` It appears once per pair of servers. Processes that need the same file share its download lock.
 
-A slow file that passes the checksum test is kept. If an attempt fails, the next server gets a turn immediately. A checksum mismatch alone does not affect the order. If a host returns HTTP 403, the fetch skips that host for the rest of this file download. It can try the host again for the next file.
+A slow file that passes the checksum test is kept. If an attempt fails, the next server gets a turn immediately. A checksum mismatch alone does not affect the order. If an address returns HTTP 403, the fetch skips that address for the rest of this file download. Another address on the same host still gets its turn, and the next file can use the refused address again.
 
 ## FWL_DATA is required
 

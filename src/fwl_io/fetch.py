@@ -26,7 +26,7 @@ the data root is never disguised as a download problem.
 
 A transient transport failure (a read or connect timeout, a dropped or reset
 connection, HTTP 408, 429 or a transient 5xx) allows a retry. Each mirror is tried
-at most once per round. A host that returns HTTP 403 is skipped for this file.
+at most once per round. An address that returns HTTP 403 is skipped for this file.
 The other mirrors are retried on a short backoff schedule when a
 round ends with no success and at least one transient failure. A round whose
 failures are all permanent (a 404 or a checksum mismatch) stops the retries at
@@ -506,8 +506,8 @@ class Fetcher:
         transient failure on one mirror falls over to the next at once rather
         than waiting out the backoff. When a round ends with no success and at
         least one transient failure, the loop waits ``_RETRY_BACKOFF_S`` and
-        tries again, except on hosts that refused this file with HTTP 403.
-        A round with no transient failures stops immediately. Returns
+        tries again, except at addresses that refused this file with HTTP 403.
+        A round with no transient failure at a remaining address stops immediately. Returns
         ``(local_path, mirror)`` on success and raises :class:`DownloadError`
         when no mirror serves the file.
         """
@@ -525,11 +525,11 @@ class Fetcher:
                     len(rounds),
                 )
                 time.sleep(delay)
-            retriable = False
+            transient: set[str] = set()
             for mirror in sorted(self.mirrors, key=lambda url: _rank.get(providers[url], 0)):
-                provider = providers[mirror]
-                if provider in refused:
+                if mirror in refused:
                     continue
+                provider = providers[mirror]
                 start = time.monotonic()
                 try:
                     got = self._retrieve_once(mirror, fname, known_hash, into_dir)
@@ -537,11 +537,12 @@ class Fetcher:
                     if _unavailable(exc):
                         _rank[provider] = _UNAVAILABLE
                     if getattr(getattr(exc, 'response', None), 'status_code', None) == 403:
-                        refused.add(provider)
+                        refused.add(mirror)
                         reason = 'HTTP 403 host refused the request. This can be temporary.'
                     else:
                         reason = str(exc)
-                        retriable = retriable or is_transient(exc)
+                        if is_transient(exc):
+                            transient.add(mirror)
                     errors[mirror] = f'{mirror}: {reason}'
                     log.warning('mirror failed for %s: %s', fname, reason)
                     continue
@@ -550,7 +551,7 @@ class Fetcher:
                 if elapsed >= _SLOW_SECONDS and Path(got).stat().st_size <= _SMALL_FILE_BYTES:
                     _rank.setdefault(provider, _SLOW)
                 return got, mirror
-            if not retriable:
+            if not transient - refused:
                 break
         raise DownloadError(
             f'could not obtain {fname!r} from any mirror:\n' + '\n'.join(errors.values())

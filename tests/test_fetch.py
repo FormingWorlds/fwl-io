@@ -1873,6 +1873,44 @@ def test_mirror_order_403_across_rounds(mirrors, caplog):
     assert 'host refused' in caplog.text and 'temporary' in caplog.text
 
 
+HOST = 'https://data.example.org'
+
+
+@pytest.mark.parametrize(
+    'names, replies, calls, waits',
+    [
+        ('ab', [403], 'ab', []),
+        ('ab', [requests.Timeout(), 403], 'aba', [10]),
+        ('aa', [requests.Timeout(), 403], 'aa', None),
+        ('ab', [403, 403], 'ab', None),
+    ],
+    ids=['second address', 'retry the first', 'one address twice', 'both refused'],
+)
+def test_mirror_order_403_per_address(mirrors, names, replies, calls, waits):
+    """HTTP 403 excludes one address of a host; with none left the fetch fails without a wait."""
+    mirrors.replies = [(0, reply) for reply in replies]
+    fetcher = mirrors.make(base_urls=[f'{HOST}/{name}' for name in names])
+    if waits is None:
+        with pytest.raises(DownloadError, match='host refused'):
+            fetcher.fetch('a')
+    else:
+        assert fetcher.fetch('a').read_bytes() == mirrors.body
+    assert mirrors.calls == [f'{HOST}/{name}' for name in calls]
+    assert mirrors.waits == (waits or [])
+
+
+def test_mirror_order_final_error_keeps_403(mirrors):
+    """The error after the last round names the refusal of the first round and the timeouts."""
+    mirrors.replies = [(0, 403)] + [(0, requests.Timeout('read timed out'))] * 4
+    with pytest.raises(DownloadError) as failure:
+        mirrors.make().fetch('a')
+    assert mirrors.calls == [PRIMARY] + [SECONDARY] * 4
+    assert mirrors.waits == [10, 30, 60]
+    [_, refused, timed_out] = str(failure.value).splitlines()
+    assert refused.startswith(f'{PRIMARY}/: HTTP 403 host refused')
+    assert timed_out == f'{SECONDARY}/: read timed out'
+
+
 @pytest.mark.parametrize('status', [400, 401, 403, 404, 408, 410, 429, 500, 501, 503, 505, 599])
 @pytest.mark.parametrize('body', [b'{}', b'<html>error</html>'], ids=['json', 'html'])
 @pytest.mark.parametrize(
