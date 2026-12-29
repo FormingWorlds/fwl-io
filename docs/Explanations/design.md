@@ -28,19 +28,17 @@ Every dataset requires a Zenodo version DOI. A DataverseNL pin gives the same da
 
 ## Download order
 
-Which server supplies the next file?
+A delay on one small file can repeat for every file in a dataset. A fresh Python interpreter tries Zenodo before DataverseNL. For later files, even in a different dataset, the process can try DataverseNL first. Each new `fwl-io` command starts again with the declared order. A dataset with one server always uses it.
 
-A fresh Python interpreter tries Zenodo before DataverseNL. If Zenodo is slow or unavailable, the process can try DataverseNL first for the next file, even in a different dataset. A dataset with only one server still uses that server.
+The process times each attempt, including DOI resolution and the checksum test. It sends no speed probes. During each round of attempts, it tries each server at most once, in this order.
 
-The process times each download, including DOI resolution and the checksum test. It sends no speed probes. A timeout, HTTP 429 or HTTP 5xx during DOI resolution counts against the server for that DOI. Each round tries the servers in this order.
-
-1. Servers with no sign of delay or server failure.
-2. Slow servers. A single verified file of at most 64 KiB that takes at least 5 seconds counts as slow. Larger files have no speed test.
+1. Servers that meet neither condition below.
+2. Slow servers. A verified file of at most 64 KiB that takes at least 5 seconds counts as slow. Larger files have no speed test.
 3. Servers that gave a connection or read timeout, HTTP 429 or any HTTP 5xx response, even for a large file.
 
-Each server keeps its worst rank until the process exits. Ties keep the declared order, so if both servers are slow, Zenodo comes first again. A forked child inherits the ranks of its parent. Processes that need the same file share its download lock.
+A failure during DOI resolution counts against the provider of that DOI. A refused connection or HTTP 408 can trigger a retry without a change of order. Each server keeps its least favourable position relative to the other groups until the process exits. Within each group, ties keep the declared order. If both servers time out, Zenodo comes first again. A forked child inherits the order from its parent.
 
-The first successful switch to a higher ranked server produces a notice such as `Using DataverseNL because Zenodo was slow.` It appears once per pair of servers.
+The first successful switch to a preferred server produces a notice such as `Using DataverseNL because Zenodo was slow.` It appears once per pair of servers. Processes that need the same file share its download lock.
 
 A slow file that passes the checksum test is kept. If an attempt fails, the next server gets a turn immediately. A checksum mismatch alone does not affect the order. The retry rules still apply if every server fails.
 
