@@ -2394,7 +2394,7 @@ def test_only_the_folder_of_a_pin_outlives_its_last_version(tmp_path, monkeypatc
     report = prune_versions(root, delete=True, include_orphans=True)
 
     assert [c.state for c in report.candidates] == [REMOVED, REMOVED] and report.ok
-    assert list((root / SUBDIR).iterdir()) == []
+    assert (root / SUBDIR).is_dir() and not any((root / SUBDIR).iterdir())
     assert not (root / 'atmos').exists()
 
 
