@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 import json
@@ -2048,3 +2049,108 @@ def test_mirror_order_dataverse_providers(mirrors):
     mirrors.make('next').fetch('b')
     assert mirrors.calls == [PRIMARY, 'doi:10.7910/DVN/X', PRIMARY, SECONDARY]
     assert mirrors.waits == [10]
+
+
+def _requests_failure(monkeypatch, case):
+    """Return the error that requests raises for one kind of dead server, without a network."""
+    refused = OSError(errno.ECONNREFUSED, 'Connection refused')
+    unreachable = OSError(errno.ENETUNREACH, 'Network is unreachable')
+    v4, v6 = (socket.AF_INET, ('192.0.2.1', 443)), (socket.AF_INET6, ('2001:db8::1', 443, 0, 0))
+    addresses, answers = {
+        'refused': ([v4], [refused]),
+        'unknown name': (socket.gaierror(8, 'Name or service not known'), []),
+        'unreachable': ([v6], [unreachable]),
+        'silent, then unreachable': ([v4, v6], [TimeoutError('timed out'), unreachable]),
+        'silent': ([v4], [TimeoutError('timed out')]),
+        'proxy refused': ([v4], [refused]),
+    }[case]
+
+    def lookup(*args, **kwargs):
+        """Give the addresses of the host, or fail as an unknown name does."""
+        if isinstance(addresses, Exception):
+            raise addresses
+        return [(family, socket.SOCK_STREAM, 6, '', address) for family, address in addresses]
+
+    def connect(self, address):
+        """Fail as the next address does."""
+        raise answers.pop(0)
+
+    proxies = {'https': 'http://proxy.invalid:3128'} if case == 'proxy refused' else None
+    with monkeypatch.context() as patch:
+        patch.setattr(socket, 'getaddrinfo', lookup)
+        patch.setattr(socket.socket, 'connect', connect)
+        with pytest.raises(requests.ConnectionError) as failure:
+            requests.get('https://store.invalid/file', timeout=1, proxies=proxies)
+    assert not answers, 'every address was tried'
+    return failure.value
+
+
+NETWORK_NOTE = 'No server could be reached. The network connection of this machine may be down.'
+UNREACHED = ['refused', 'unknown name', 'unreachable', 'silent, then unreachable', 'silent']
+UNREACHED += ['proxy refused']
+
+
+@pytest.mark.parametrize('case', UNREACHED)
+def test_mirror_order_no_connection(mirrors, monkeypatch, caplog, case):
+    """A server that cannot be reached costs one attempt, not one for each file."""
+    mirrors.replies = [(32, _requests_failure(monkeypatch, case))]
+    with caplog.at_level(logging.INFO):
+        mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == []
+    assert caplog.text.count('Using DataverseNL because Zenodo was unavailable.') == 1
+
+
+def test_mirror_order_silent_server(mirrors):
+    """A server that accepts the connection and never answers goes last."""
+    with socket.socket() as server:
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        with pytest.raises(requests.ReadTimeout) as failure:
+            requests.get(f'http://127.0.0.1:{server.getsockname()[1]}/', timeout=0.1)
+    mirrors.replies = [(0, failure.value)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY]
+
+
+@pytest.mark.parametrize('case', UNREACHED)
+def test_mirror_order_own_network_down(mirrors, monkeypatch, case):
+    """An outage of our own network changes no rank, so a later dead server still moves."""
+    failure = _requests_failure(monkeypatch, case)
+    mirrors.replies = [(0, failure), (0, failure), (0, None), (0, 503)]
+    mirrors.make().fetch_all()
+    outage, later = [PRIMARY, SECONDARY], [PRIMARY, PRIMARY, SECONDARY, SECONDARY]
+    assert mirrors.calls == outage + later
+    assert mirrors.waits == [10]
+
+
+def test_mirror_order_own_network_down_keeps_slow(mirrors, monkeypatch):
+    """A slow server is still behind the other one after an outage of our own network."""
+    failure = _requests_failure(monkeypatch, 'unreachable')
+    mirrors.replies = [(10, None), (0, failure), (0, failure)]
+    mirrors.make().fetch_all()
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, SECONDARY, SECONDARY]
+
+
+@pytest.mark.parametrize('case', UNREACHED)
+def test_error_names_the_network(mirrors, monkeypatch, case):
+    """The error names the network when the last round reached no server."""
+    mirrors.replies = [(0, 503)] + [(0, _requests_failure(monkeypatch, case))] * 7
+    with pytest.raises(DownloadError) as failure:
+        mirrors.make().fetch('a')
+    assert mirrors.calls == [PRIMARY, SECONDARY] + [PRIMARY, SECONDARY] * 3
+    assert mirrors.waits == [10, 30, 60]
+    assert str(failure.value).splitlines()[-1] == NETWORK_NOTE
+
+
+@pytest.mark.parametrize('backoff, answer', [((), 503), ((), b'bad'), ((10.0,), 403)])
+def test_error_omits_the_network_after_an_answer(mirrors, monkeypatch, backoff, answer):
+    """A server that answered in any round shows that the network works."""
+    monkeypatch.setattr('fwl_io.fetch._RETRY_BACKOFF_S', backoff)
+    dead = _requests_failure(monkeypatch, 'unreachable')
+    mirrors.replies = [(0, dead), (0, answer), (0, dead)]
+    with pytest.raises(DownloadError) as failure:
+        mirrors.make().fetch('a')
+    assert mirrors.waits == list(backoff)
+    assert 'Network is unreachable' in str(failure.value)
+    assert NETWORK_NOTE not in str(failure.value)
