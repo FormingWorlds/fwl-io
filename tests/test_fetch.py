@@ -2130,12 +2130,12 @@ def test_mirror_order_silent_server(mirrors):
 
 @pytest.mark.parametrize('case', UNREACHED)
 def test_mirror_order_own_network_down(mirrors, monkeypatch, case):
-    """An outage of our own network changes no rank, so a later dead server still moves."""
-    failure = _requests_failure(monkeypatch, case)
-    mirrors.replies = [(0, failure), (0, failure), (0, None), (0, 503)]
-    mirrors.make().fetch_all()
-    outage, later = [PRIMARY, SECONDARY], [PRIMARY, PRIMARY, SECONDARY, SECONDARY]
-    assert mirrors.calls == outage + later
+    """An outage of our own network does not put a server behind one that was never asked."""
+    mirrors.replies = [(0, _requests_failure(monkeypatch, case))] * 2
+    mirrors.make().fetch('a')
+    mirrors.make('next', base_urls=[PRIMARY, HOST]).fetch('b')
+    mirrors.make('last', base_urls=[SECONDARY, HOST]).fetch('c')
+    assert mirrors.calls == [PRIMARY, SECONDARY, PRIMARY, PRIMARY, SECONDARY]
     assert mirrors.waits == [10]
 
 
@@ -2149,6 +2149,7 @@ def test_mirror_order_own_network_down_keeps_slow(mirrors, monkeypatch):
         fetcher.fetch('b')
     fetcher.fetch('b')
     assert mirrors.calls == [PRIMARY] + [SECONDARY, PRIMARY] * 4 + [SECONDARY]
+    assert mirrors.waits == [10, 30, 60]
 
 
 @pytest.mark.parametrize('case', UNREACHED)
@@ -2159,14 +2160,16 @@ def test_mirror_order_sole_server_not_reached(mirrors, monkeypatch, case):
         mirrors.make(zenodo=ZENODO).fetch('a')
     mirrors.make('next').fetch('b')
     assert mirrors.calls == [PRIMARY] * 4 + [SECONDARY]
+    assert mirrors.waits == [10, 30, 60]
 
 
 def test_mirror_order_two_addresses_of_one_server(mirrors, monkeypatch):
     """Two dead addresses of one server count as one server, so it goes last."""
     monkeypatch.setattr('fwl_io.fetch._RETRY_BACKOFF_S', ())
     mirrors.replies = [(0, _requests_failure(monkeypatch, 'refused'))] * 2
-    with pytest.raises(DownloadError):
+    with pytest.raises(DownloadError) as failure:
         mirrors.make(base_urls=[f'{HOST}/a', f'{HOST}/b']).fetch('a')
+    assert str(failure.value).count('Connection refused') == 2
     mirrors.make('next', base_urls=[f'{HOST}/c', 'https://b.invalid']).fetch('b')
     assert mirrors.calls == [f'{HOST}/a', f'{HOST}/b', 'https://b.invalid']
 
@@ -2177,6 +2180,7 @@ def test_mirror_order_only_remaining_server_not_reached(mirrors, monkeypatch):
     mirrors.make().fetch('a')
     mirrors.make('next', base_urls=[SECONDARY, PRIMARY]).fetch('b')
     assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, SECONDARY, PRIMARY]
+    assert mirrors.waits == [10, 30]
 
 
 @pytest.mark.parametrize(
@@ -2203,7 +2207,9 @@ def test_mirror_order_same_round_keeps_declared_order(mirrors, sources):
     """Two servers that fail in the same round stay equal, whatever their names."""
     mirrors.replies = [(0, 503)] * 2
     mirrors.make(base_urls=sources).fetch('a')
-    assert mirrors.calls == [*sources, sources[0]]
+    mirrors.make('reverse', base_urls=sources[::-1]).fetch('b')
+    mirrors.make('new', base_urls=[*sources, HOST]).fetch('c')
+    assert mirrors.calls == [*sources, sources[0], sources[1], HOST]
     assert mirrors.waits == [10]
 
 
@@ -2215,6 +2221,19 @@ def test_mirror_order_last_failure_of_a_slow_server(mirrors):
     mirrors.make('next', **reverse).fetch('b')
     mirrors.make('last', **reverse).fetch('c')
     assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY, PRIMARY, PRIMARY]
+    assert mirrors.waits == []
+
+
+def test_mirror_order_server_with_a_bad_and_a_good_address(mirrors, monkeypatch, caplog):
+    """A server that serves the file stays before the dead one, though its first address failed."""
+    dead = _requests_failure(monkeypatch, 'refused')
+    mirrors.replies = [(0, dead), (0, 503), (0, None), (0, 503)]
+    urls = ['https://a.invalid', f'{HOST}/bad', f'{HOST}/ok']
+    with caplog.at_level(logging.INFO):
+        mirrors.make(base_urls=urls).fetch('a')
+        mirrors.make('next', base_urls=urls).fetch('b')
+    assert mirrors.calls == [*urls, *urls[1:]]
+    assert caplog.text.count('because https://a.invalid:443 was unavailable') == 1
 
 
 def test_error_with_one_address_twice(mirrors, monkeypatch):
