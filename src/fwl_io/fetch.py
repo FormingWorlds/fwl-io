@@ -25,7 +25,7 @@ tree, full disk) are reported as distinct errors: a permission problem on
 the data root is never disguised as a download problem.
 
 A transient transport failure (a read or connect timeout, a dropped or reset
-connection, or a 429 or transient 5xx server response) is retried: every mirror is tried
+connection, HTTP 408, 429 or a transient 5xx) allows a retry. Each mirror is tried
 once per round, and the whole set is retried on a short backoff schedule when a
 round ends with no success and at least one transient failure. A round whose
 failures are all permanent (a 404 or a checksum mismatch) stops the retries at
@@ -102,12 +102,8 @@ _STAMP_SCHEMA = 1
 #: without also being covered there.
 _RESERVED_DIRNAMES = frozenset({_LOCK_DIRNAME, _STAGING_DIRNAME})
 
-# Bounded retry for transient transport failures. Each entry is the wait in
-# seconds before the corresponding retry round, so the tuple length is the
-# number of retry rounds after the first. Every mirror is tried once per round;
-# the set is retried only when a round has at least one transient failure and no
-# success. A read timeout, a dropped connection, or a 429/5xx response is retried
-# on this schedule; a 404 or a checksum mismatch is permanent and is not retried.
+# Wait before each new round if no mirror succeeded and at least one failure
+# was transient. The status rules are in transient.is_transient_status.
 _RETRY_BACKOFF_S: tuple[float, ...] = (10.0, 30.0, 60.0)
 
 # Explicit (connect, read) timeout handed to pooch's downloaders, so a mirror
@@ -138,8 +134,8 @@ def _provider(mirror: str) -> str:
 
 
 def _check_doi_status(response: requests.Response, **kwargs) -> None:
-    """Close the response and raise for HTTP 408, 429 or 5xx before pooch reads it."""
-    if response.status_code in (408, 429) or 500 <= response.status_code < 600:
+    """Close an HTTP error response and raise before pooch parses its body."""
+    if 400 <= response.status_code < 600:
         response.close()
         response.raise_for_status()
 

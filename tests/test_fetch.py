@@ -1820,14 +1820,15 @@ def test_mirror_order_single_source_and_archive(mirrors, tmp_path):
     assert mirrors.calls == [PRIMARY] * 3 + [SECONDARY]
 
 
+@pytest.mark.parametrize('scheme, port', [('http', 80), ('https', 443)])
 @pytest.mark.parametrize('alternate', ['b.invalid', 'a.invalid:8443'])
-def test_mirror_order_direct_urls(mirrors, caplog, alternate):
+def test_mirror_order_direct_urls(mirrors, caplog, alternate, scheme, port):
     """Use the origin across paths and omit credentials from the switch notice."""
     mirrors.replies = [(0, 503)]
-    urls = ['https://test:secret@a.invalid:443/one', f'https://{alternate}/data']
+    urls = [f'{scheme}://test:secret@a.invalid:{port}/one', f'{scheme}://{alternate}/data']
     with caplog.at_level(logging.INFO):
         mirrors.make(base_urls=urls).fetch('a')
-        mirrors.make('next', base_urls=['https://a.invalid/two', urls[1]]).fetch('b')
+        mirrors.make('next', base_urls=[f'{scheme}://a.invalid/two', urls[1]]).fetch('b')
     assert mirrors.calls == [*urls, urls[1]]
     notices = [r.message for r in caplog.records if r.message.startswith('Using ')]
     assert len(notices) == 1 and alternate in notices[0]
@@ -1863,7 +1864,8 @@ def test_mirror_order_alternate_fails(mirrors):
     assert all(path.read_bytes() == mirrors.body for path in paths)
 
 
-@pytest.mark.parametrize('status', [404, 408, 429, 500, 501, 503, 505])
+@pytest.mark.parametrize('status', [401, 404, 408, 429, 500, 501, 503, 505])
+@pytest.mark.parametrize('body', [b'{}', b'<html>error</html>'], ids=['json', 'html'])
 @pytest.mark.parametrize(
     'doi, landing',
     [
@@ -1871,7 +1873,7 @@ def test_mirror_order_alternate_fails(mirrors):
         (SECONDARY, 'https://dataverse.nl/dataset.xhtml'),
     ],
 )
-def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status):
+def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status, body):
     """The real DOI downloader must see an HTTP failure before it parses metadata."""
     urls = []
     metadata = []
@@ -1888,7 +1890,7 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status):
             response.url = landing
         elif '/api/' in request.url:
             response.status_code = status
-            response.raw = io.BytesIO(b'{}')
+            response.raw = io.BytesIO(body)
             metadata.append(response.raw)
         return response
 
@@ -1904,19 +1906,19 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status):
     fetcher.fetch('b')
     assert '/api/' in urls[1]
     assert urls[2] == alternate + 'a'
-    assert urls[3:] == (urls[:2] if status in (404, 408) else []) + [alternate + 'b']
+    assert urls[3:] == (urls[:2] if status in (401, 404, 408) else []) + [alternate + 'b']
 
     waits = []
     monkeypatch.setattr('time.sleep', waits.append)
     only = _fetcher(doi, {'c': digest}, tmp_path)
     urls.clear()
-    with pytest.raises(DownloadError, match="could not obtain 'c' from any mirror"):
+    with pytest.raises(DownloadError, match="could not obtain 'c' from any mirror") as failure:
         only.fetch('c')
     assert waits == ([10, 30, 60] if status in (408, 429, 500, 503) else [])
     assert len(urls) == 2 * (1 + len(waits))
     assert urls == urls[:2] * (1 + len(waits))
-    # The hook closes refused responses and leaves a 404 for the DOI client.
-    assert metadata and all(body.closed == (status != 404) for body in metadata)
+    assert f'{status} ' in str(failure.value)
+    assert metadata and all(stream.closed for stream in metadata)
 
 
 def test_mirror_order_worst_rank(mirrors):
@@ -1967,7 +1969,11 @@ def test_mirror_order_notices_for_one_destination(mirrors, caplog):
     mirrors.make().fetch('a')
     mirrors.make('next', base_urls=['https://other.invalid', SECONDARY]).fetch('b')
     assert mirrors.calls == [PRIMARY, SECONDARY, 'https://other.invalid', SECONDARY]
-    assert caplog.text.count('Using DataverseNL because') == 2
+    notices = [r.message for r in caplog.records if r.message.startswith('Using ')]
+    assert notices == [
+        'Using DataverseNL because Zenodo was unavailable.',
+        'Using DataverseNL because https://other.invalid:443 was unavailable.',
+    ]
 
 
 def test_mirror_order_bad_port(mirrors):
