@@ -396,8 +396,8 @@ class _WalkEnds(Exception):
     """Raised inside :func:`_symlink_hops` where the kernel would stop resolving."""
 
 
-def _symlink_hops(link: Path) -> set[Path]:
-    """Every path the kernel visits while resolving ``link``.
+def _symlink_hops(link: Path, text: str | None = None) -> set[Path]:
+    """Every path the kernel visits while resolving ``link``, or the absolute path ``text``.
 
     The link text is walked one name at a time, as the kernel does, and each
     name is recorded before any symlink it names is followed. A chain that
@@ -451,7 +451,7 @@ def _symlink_hops(link: Path) -> set[Path]:
         return current
 
     try:
-        _visit(os.readlink(link), link.parent)
+        _visit(os.readlink(link) if text is None else text, link.parent)
     except _WalkEnds:
         pass
     return hops

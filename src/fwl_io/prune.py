@@ -67,6 +67,7 @@ from fwl_io.fs_guard import (
     _referenced_symlink_targets,
     _same_dir,
     _same_entry,
+    _symlink_hops,
 )
 from fwl_io.manifest import ProviderError, _discover_all
 from fwl_io.paths import existing_data_root
@@ -379,23 +380,25 @@ class _Build:
 
 def _reference_set(
     root: Path,
-) -> tuple[set[Path], set[str], dict[str, ProviderError], str | None]:
+) -> tuple[set[Path], set[str], dict[str, ProviderError], str | None, set[Path]]:
     """Compute the version directories in use and the subdirs datasets declare.
 
     Returns
     -------
     tuple
-        ``(referenced, known_subdirs, manifest_errors, resolve_error)``.
+        ``(referenced, known_subdirs, manifest_errors, resolve_error, hops)``.
         ``referenced`` holds the resolved path of every pinned version
         directory. ``known_subdirs`` holds the posix subdir of every dataset,
         pinned or not, used to tell an older pin of a known dataset apart from
         a directory no manifest references. Either error field being set means
-        the reference set is incomplete.
+        the reference set is incomplete. ``hops`` holds every path passed through
+        on the way to ``root``, which can be a link, and to each pin.
     """
     discovery = _discover_all()
     referenced: set[Path] = set()
     known_subdirs: set[str] = set()
     resolve_error: str | None = None
+    hops = _symlink_hops(root, str(root))
     for provider_datasets in discovery.found.values():
         for ds in provider_datasets:
             known_subdirs.add(ds.subdir)
@@ -406,12 +409,13 @@ def _reference_set(
                 referenced.add(pin.resolve())
                 # A link without a target is an unmounted store, not a version never fetched.
                 next(p for p in (pin, *pin.parents) if os.path.lexists(p)).stat()
+                hops |= _symlink_hops(pin, str(pin))
             except Exception as exc:  # noqa: BLE001 -- reported as a block, never raised
                 # One unresolvable pin makes the whole reference set a subset of
                 # the truth, so the run must refuse to delete; record it and stop.
                 resolve_error = f'{ds.key}: {exc}'
-                return referenced, known_subdirs, dict(discovery.errors), resolve_error
-    return referenced, known_subdirs, dict(discovery.errors), resolve_error
+                return referenced, known_subdirs, dict(discovery.errors), resolve_error, hops
+    return referenced, known_subdirs, dict(discovery.errors), resolve_error, hops
 
 
 def _scan(
@@ -486,14 +490,15 @@ def _classify(
     return ORPHANED
 
 
-def _build(root: Path, *, for_delete: bool = False) -> _Build:
-    """Classify every version directory under ``root`` without touching anything.
+def _build(data_root: Path, *, for_delete: bool = False) -> _Build:
+    """Classify every version directory under ``data_root`` without touching anything.
 
-    A dry run reads each pin once: the pins that the scan of ``root`` lists for
+    A dry run reads each pin once: the pins that the scan of the root lists for
     their size, the others on their own. Deletion also collects the link targets
     that protect other versions.
     """
-    referenced, known_subdirs, manifest_errors, resolve_error = _reference_set(root)
+    root = data_root.resolve()
+    referenced, known_subdirs, manifest_errors, resolve_error, hops = _reference_set(data_root)
     blocked = bool(manifest_errors) or resolve_error is not None
     case_insensitive = _fs_is_case_insensitive(root, may_write=for_delete)
     version_dirs, scan_error = _scan(
@@ -555,7 +560,7 @@ def _build(root: Path, *, for_delete: bool = False) -> _Build:
         scan_error=scan_error,
         lock_problem=lock_problem,
         lock_warnings=lock_warnings,
-        referenced_link_ids=_hop_identities(symlink_targets),
+        referenced_link_ids=_hop_identities(symlink_targets | hops),
         case_insensitive=case_insensitive,
         staged_remnants=_staged_remnants(root),
     )
@@ -580,7 +585,7 @@ def plan_prune(data_root: str | Path | None = None) -> PruneReport:
     FileNotFoundError
         When the data root does not exist. A plan never creates it.
     """
-    return _build(existing_data_root(data_root).resolve()).report()
+    return _build(existing_data_root(data_root)).report()
 
 
 def _remove_one(
@@ -597,7 +602,7 @@ def _remove_one(
     candidate's parent from the root without following any symlink, and hands
     over to :func:`_remove_checked`, which repeats the remaining guards and
     does the move and the deletion. ``referenced_link_ids`` holds the identities from
-    :func:`_hop_identities` for the links inside referenced versions.
+    :func:`_hop_identities` for the paths to the referenced versions and the links inside them.
     """
     path = candidate.path
 
@@ -682,6 +687,8 @@ def _remove_checked(
         return _refuse('is a referenced version; not removed')
     if any(_inside(ref, path) for ref in referenced):
         return _refuse('contains a referenced version; not removed')
+    if any(_inside(path, ref) for ref in referenced):
+        return _refuse('is inside a referenced version; not removed')
     if not _has_matching_stamp(path, rel.parent.as_posix(), case_insensitive=case_insensitive):
         return _refuse('has no matching stamp; not removed')
     try:
@@ -746,7 +753,7 @@ def _remove_checked(
     finally:
         os.close(staging_fd)
     log.info('removed unreferenced version directory %s', path)
-    tidy_problem = _prune_empty_parents(path.parent, root)
+    tidy_problem = _prune_empty_parents(path.parent, root, referenced_link_ids)
     detail = f'empty parent directories kept ({tidy_problem})' if tidy_problem else ''
     return replace(candidate, state=REMOVED, detail=detail)
 
@@ -777,15 +784,19 @@ def _unchanged(
     ) == (fresh.st_dev, fresh.st_ino)
 
 
-def _prune_empty_parents(directory: Path, root: Path) -> str | None:
+def _prune_empty_parents(
+    directory: Path, root: Path, referenced_link_ids: frozenset[tuple[int, int]] = frozenset()
+) -> str | None:
     """Remove now-empty parent directories up to, but never including, the root.
 
     Only ever removes a directory with nothing left in it, so a sibling version
     directory under the same subdir keeps the subdir standing, and the walk
-    stops at the data root. A symlinked parent is left alone rather than
-    followed out of the tree. Returns why the walk stopped at a parent that is
-    a symlink or cannot be resolved (a loop, a permission error), else
-    ``None``; a parent that is already gone is skipped. It never raises.
+    stops at the data root or at a directory in ``referenced_link_ids``, which
+    the path to a pin or a link inside one passes through. A symlinked parent
+    is left alone rather than followed out of the tree. Returns why the walk
+    stopped at a parent that is a symlink or cannot be resolved (a loop, a
+    permission error), else ``None``; a parent that is already gone is
+    skipped. It never raises.
     """
     try:
         root = root.resolve(strict=True)
@@ -800,7 +811,8 @@ def _prune_empty_parents(directory: Path, root: Path) -> str | None:
             if resolved == root or not resolved.is_relative_to(root):
                 return None
             try:
-                if any(directory.iterdir()):
+                info = directory.lstat()
+                if any(directory.iterdir()) or (info.st_dev, info.st_ino) in referenced_link_ids:
                     return None
                 directory.rmdir()
             except OSError:
@@ -863,9 +875,10 @@ def prune_versions(
     FileNotFoundError
         When the data root does not exist.
     """
-    root = existing_data_root(data_root).resolve()
+    data_root = existing_data_root(data_root)
+    root = data_root.resolve()
     unsupported = _delete_unsupported() if delete else None
-    build = _build(root, for_delete=delete and unsupported is None)
+    build = _build(data_root, for_delete=delete and unsupported is None)
     report = build.report()
     if unsupported is not None:
         return _refused(report, unsupported)
@@ -940,7 +953,8 @@ def apply_prune(
     FileNotFoundError
         When the data root does not exist.
     """
-    root = existing_data_root(data_root).resolve()
+    data_root = existing_data_root(data_root)
+    root = data_root.resolve()
     refusal = report.apply_refusal or report.deletion_refusal(
         include_orphans=include_orphans, allow_empty_reference_set=allow_empty_reference_set
     )
@@ -954,7 +968,7 @@ def apply_prune(
         return _refused(
             report, f'the plan lists {stray.path}, outside {root}; it was built for another root'
         )
-    build = _build(root, for_delete=True)
+    build = _build(data_root, for_delete=True)
     current = build.report()
     refusal = current.deletion_refusal(
         include_orphans=include_orphans, allow_empty_reference_set=allow_empty_reference_set
