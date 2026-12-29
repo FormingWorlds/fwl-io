@@ -14,7 +14,7 @@ from fwl_io.sync import (
     in_community,
     select_files,
 )
-from fwl_io.transient import is_transient
+from fwl_io.transient import is_cert_failure, is_transient
 
 pytestmark = pytest.mark.slow
 
@@ -24,24 +24,26 @@ def test_committed_registries_match_live_zenodo_records():
     datasets = load_manifest(shared_manifest_path())
     assert datasets, 'the shared manifest declares no datasets'
     files_by_doi, faults, unanswered = {}, [], []
-    retry = True
+    exhausted = set()
     for ds in datasets:
         doi = ds.zenodo
         if doi not in files_by_doi:
             files_by_doi[doi] = None
             try:
-                record = _record(doi, tries=4 if retry else 1, transient_only=True)
-                retry = True
+                record = _record(doi, exhausted=exhausted)
+                exhausted.clear()
                 if not in_community(record):
                     faults.append(f'{doi} outside a framework community')
                 files = _extract_files(record)
                 if not files:
                     raise ValueError('record lists no files')
+                if not all(isinstance(name, str) and name for name in files):
+                    raise ValueError('invalid file name')
                 files_by_doi[doi] = files
             except requests.RequestException as exc:
                 transient = _client_refused(exc) or is_transient(exc, cert_is_transient=False)
-                if transient:
-                    retry = False
+                if transient or is_cert_failure(exc):
+                    exhausted.add('certificate' if is_cert_failure(exc) else 'transport')
                 (unanswered if transient else faults).append(f'{doi} ({exc})')
             except (ValueError, AttributeError, KeyError, TypeError) as exc:
                 faults.append(f'{doi} ({exc})')
@@ -81,18 +83,18 @@ def _client_refused(exc):
     return 'html' in response.headers.get('Content-Type', '').lower()
 
 
-def _record(doi, tries=4, *, transient_only=False):
-    """Stop on a restricted, missing or withdrawn record.
-
-    The registry check retries only transient errors and HTML refusals.
-    """
+def _record(doi, tries=4, *, exhausted=None):
+    """Retry a read unless the record is restricted or its error class exhausted retries."""
     for _ in range(tries - 1):
         try:
             return fetch_zenodo_record(doi)
         except requests.RequestException as exc:
             status = getattr(exc.response, 'status_code', None)
-            permanent = transient_only and not is_transient(exc)
-            if (permanent or status in (403, 404, 410)) and not _client_refused(exc):
+            if exhausted is not None:
+                kind = 'certificate' if is_cert_failure(exc) else 'transport'
+                if kind in exhausted or not (is_transient(exc) or _client_refused(exc)):
+                    raise
+            elif status in (403, 404, 410) and not _client_refused(exc):
                 raise
             time.sleep(15)
     return fetch_zenodo_record(doi)
