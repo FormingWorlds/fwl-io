@@ -213,8 +213,8 @@ def pin_problem(
     Raises
     ------
     Unreachable
-        If the server answers with a transient error, or a transient error stops the Zenodo
-        size read before any other problem was found.
+        If a transient error or an HTML 403 from the Zenodo size lookup prevents
+        a verdict and no file fault is known.
     """
     registry = dataset.registry()
     if not registry:
@@ -266,6 +266,15 @@ def pin_problem(
         try:
             zenodo = sizes(zenodo_doi)
         except Exception as exc:  # noqa: BLE001 -- a non-transient failure is a reason
+            response = getattr(exc, 'response', None)
+            if (
+                getattr(response, 'status_code', None) == 403
+                and 'html' in response.headers.get('Content-Type', '').lower()
+            ):
+                reason = f'Zenodo {zenodo_doi} file sizes: host refused the request (HTTP 403)'
+                if problems:
+                    return '; '.join([*problems, reason])
+                raise Unreachable(reason) from exc
             if problems or not is_transient(exc, cert_is_transient=False):
                 return '; '.join([*problems, f'Zenodo {zenodo_doi} file sizes: {exc}'])
             raise Unreachable(f'Zenodo {zenodo_doi} file sizes: {exc}') from exc

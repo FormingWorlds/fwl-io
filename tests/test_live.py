@@ -42,8 +42,6 @@ def test_committed_registries_match_live_zenodo_records():
                 files_by_doi[doi] = files
             except requests.RequestException as exc:
                 transient = _client_refused(exc) or is_transient(exc, cert_is_transient=False)
-                if transient or is_cert_failure(exc):
-                    exhausted.add('certificate' if is_cert_failure(exc) else 'transport')
                 (unanswered if transient else faults).append(f'{doi} ({exc})')
             except (ValueError, AttributeError, KeyError, TypeError) as exc:
                 faults.append(f'{doi} ({exc})')
@@ -85,7 +83,8 @@ def _client_refused(exc):
 
 def _record(doi, tries=4, *, exhausted=None):
     """Retry a read unless the record is restricted or its error class exhausted retries."""
-    for _ in range(tries - 1):
+    kinds = set()
+    for attempt in range(tries):
         try:
             return fetch_zenodo_record(doi)
         except requests.RequestException as exc:
@@ -94,10 +93,14 @@ def _record(doi, tries=4, *, exhausted=None):
                 kind = 'certificate' if is_cert_failure(exc) else 'transport'
                 if kind in exhausted or not (is_transient(exc) or _client_refused(exc)):
                     raise
+                kinds.add(kind)
             elif status in (403, 404, 410) and not _client_refused(exc):
                 raise
+            if attempt + 1 == tries:
+                if exhausted is not None and len(kinds) == 1:
+                    exhausted.update(kinds)
+                raise
             time.sleep(15)
-    return fetch_zenodo_record(doi)
 
 
 def test_shared_manifest_records_are_in_a_zenodo_community():
