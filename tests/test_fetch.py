@@ -2143,14 +2143,17 @@ def test_error_names_the_network(mirrors, monkeypatch, case):
     assert str(failure.value).splitlines()[-1] == NETWORK_NOTE
 
 
-@pytest.mark.parametrize('backoff, answer', [((), 503), ((), b'bad'), ((10.0,), 403)])
-def test_error_omits_the_network_after_an_answer(mirrors, monkeypatch, backoff, answer):
+@pytest.mark.parametrize(
+    'replies', [['dead', 503], ['dead', b'bad'], ['dead', 403, 'dead'], ['dead', 503, 503, 'dead']]
+)
+def test_error_omits_the_network_after_an_answer(mirrors, monkeypatch, replies):
     """A server that answered in any round shows that the network works."""
+    backoff = (10.0,) if len(replies) > 2 else ()
     monkeypatch.setattr('fwl_io.fetch._RETRY_BACKOFF_S', backoff)
     dead = _requests_failure(monkeypatch, 'unreachable')
-    mirrors.replies = [(0, dead), (0, answer), (0, dead)]
+    mirrors.replies = [(0, dead if reply == 'dead' else reply) for reply in replies]
     with pytest.raises(DownloadError) as failure:
         mirrors.make().fetch('a')
-    assert mirrors.waits == list(backoff)
+    assert mirrors.waits == list(backoff) and not mirrors.replies
     assert 'Network is unreachable' in str(failure.value)
     assert NETWORK_NOTE not in str(failure.value)
