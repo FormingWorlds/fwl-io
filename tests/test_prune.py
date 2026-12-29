@@ -2255,6 +2255,9 @@ def test_unreadable_child_listed_as_a_file(tmp_path, monkeypatch, capsys, inside
         assert 'nothing was deleted' in report.summary()
     if inside_candidate:
         assert _states(plan)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
+        [target] = ready.superseded
+        kept = _remove_one(target, root, referenced=set())
+        assert kept.state == REFUSED and str(inner) in kept.detail
     for args in ([], ['--delete', '--yes']):
         assert main(['prune', '--data-root', str(root), *args]) == 1
         output = capsys.readouterr().out
