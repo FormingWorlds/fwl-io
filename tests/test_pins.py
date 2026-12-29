@@ -1100,3 +1100,19 @@ def test_a_certificate_failure_on_one_server_leaves_another_checked(tmp_path, mo
     assert len(bad.calls) == pins.CERT_ATTEMPTS + 1
     assert 'not retried since a.example failed' in report.warnings['g.A2']
     assert 'g.B' not in report.warnings and report.exit_code == 1
+
+
+@pytest.mark.parametrize('body', ['text/html; charset=utf-8', 'Text/HTML', 'application/json'])
+def test_zenodo_size_refusal(tmp_path, body):
+    """An HTML 403 leaves the size unknown. A JSON refusal is a record error."""
+    error = _http(403)
+    error.response.headers['Content-Type'] = body
+    sizes = Mock(side_effect=error)
+    ds = _dataset(tmp_path)
+    if 'html' in body.lower():
+        with pytest.raises(Unreachable, match='host refused'):
+            pin_problem(ds, FakeClient(), sizes=sizes)
+        both = _dataset(tmp_path, files={'a.dat': MD5_A, 'b.dat': MD5_B})
+        assert 'b.dat missing' in pin_problem(both, FakeClient(), sizes=sizes)
+    else:
+        assert '403' in pin_problem(ds, FakeClient(), sizes=sizes)

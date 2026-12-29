@@ -457,3 +457,35 @@ def test_second_selection_of_one_doi_must_match(monkeypatch, missing):
     assert doi in str(failure.value)
     fetch.assert_called_once_with(doi)
     assert all(pin.registry.call_count == 1 for pin in pins)
+
+
+@pytest.mark.parametrize('sequence', ['TTTC', 'CCCT', 'TCTC', 'CTCT', 'CCCC', 'TTTT'])
+def test_outage_requires_four_errors_of_one_class(monkeypatch, sequence):
+    """A mixed sequence leaves the next record its retries. A good record restores both."""
+    pins = [
+        SimpleNamespace(zenodo=str(i), key=str(i), files=None, registry=REGISTRY.copy)
+        for i in range(4)
+    ]
+    monkeypatch.setenv('FWL_UNANSWERED', 'warn')
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    monkeypatch.setattr(live, 'load_manifest', lambda path: pins)
+    monkeypatch.setattr(live.time, 'sleep', lambda seconds: None)
+    replies = [requests.Timeout() if kind == 'T' else _certificate_error() for kind in sequence]
+    error = _certificate_error if sequence[-1] == 'C' else requests.Timeout
+    replies.append(error())
+    mixed = len(set(sequence)) > 1
+    if mixed:
+        replies.append(_reply(1, REGISTRY))
+    replies.extend([_reply(2, REGISTRY), error(), _reply(3, REGISTRY)])
+    fetch = Mock(side_effect=replies)
+    monkeypatch.setattr(live, 'fetch_zenodo_record', fetch)
+    outcome = (
+        pytest.raises(AssertionError, match='certificate') if sequence[-1] == 'C' else nullcontext()
+    )
+    with outcome:
+        live.test_committed_registries_match_live_zenodo_records()
+    assert fetch.call_args_list == [call('0')] * 4 + [call('1')] * (2 if mixed else 1) + [
+        call('2'),
+        call('3'),
+        call('3'),
+    ]
