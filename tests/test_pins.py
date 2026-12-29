@@ -1110,7 +1110,7 @@ def test_zenodo_size_refusal(tmp_path, body):
     sizes = Mock(side_effect=error)
     ds = _dataset(tmp_path)
     if 'html' in body.lower():
-        with pytest.raises(Unreachable, match='host refused'):
+        with pytest.raises(Unreachable, match=r'host refused the request \(HTTP 403\)'):
             pin_problem(ds, FakeClient(), sizes=sizes)
         both = _dataset(tmp_path, files={'a.dat': MD5_A, 'b.dat': MD5_B})
         assert 'b.dat missing' in pin_problem(both, FakeClient(), sizes=sizes)
