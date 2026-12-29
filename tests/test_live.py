@@ -23,42 +23,50 @@ def test_committed_registries_match_live_zenodo_records():
     """Check all selected files and community membership from one response per DOI."""
     datasets = load_manifest(shared_manifest_path())
     assert datasets, 'the shared manifest declares no datasets'
-    records, faults, unanswered = {}, [], []
+    files_by_doi, faults, unanswered = {}, [], []
+    retry = True
     for ds in datasets:
         doi = ds.zenodo
-        if doi not in records:
-            records[doi] = None
+        if doi not in files_by_doi:
+            files_by_doi[doi] = None
             try:
-                record = _record(fetch_zenodo_record, doi, transient_only=True)
+                record = _record(doi, tries=4 if retry else 1, transient_only=True)
+                retry = True
                 if not in_community(record):
                     faults.append(f'{doi} outside a framework community')
-                records[doi] = _extract_files(record)
+                files = _extract_files(record)
+                if not files:
+                    raise ValueError('record lists no files')
+                files_by_doi[doi] = files
             except requests.RequestException as exc:
                 transient = _client_refused(exc) or is_transient(exc, cert_is_transient=False)
+                if transient:
+                    retry = False
                 (unanswered if transient else faults).append(f'{doi} ({exc})')
             except (ValueError, AttributeError, KeyError, TypeError) as exc:
                 faults.append(f'{doi} ({exc})')
-        live = records[doi]
+        live = files_by_doi[doi]
         try:
             expected = ds.registry()
             if live is None:
                 continue
             if ds.files is not None:
                 live = select_files(live, ds.files, source=ds.key)
-            if not live or live != expected:
-                faults.append(f'{ds.key} registry has drifted from Zenodo record {doi}')
+            if live != expected:
+                changed = sorted(
+                    k for k in live.keys() | expected.keys() if live.get(k) != expected.get(k)
+                )
+                faults.append(f'{ds.key} registry has drifted from Zenodo record {doi}: {changed}')
         except (OSError, ValueError) as exc:
             faults.append(f'{doi} ({exc})')
 
     if unanswered:
-        report = 'Zenodo records unanswered after retries\n' + '\n'.join(
-            f'- {item}' for item in unanswered
-        )
+        report = '\n- '.join(['Zenodo records unanswered', *unanswered])
         if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
             with open(summary, 'a', encoding='utf-8') as stream:
                 print(f'### {report}', file=stream)
         if os.environ.get('FWL_UNANSWERED') == 'warn':
-            print(f'::warning::{len(unanswered)} unanswered Zenodo records. See the job summary.')
+            print(f'\n::warning::{len(unanswered)} unanswered Zenodo records. See the job summary.')
         else:
             faults.append(report)
     assert not faults, '\n'.join(faults)
@@ -73,18 +81,21 @@ def _client_refused(exc):
     return 'html' in response.headers.get('Content-Type', '').lower()
 
 
-def _record(fetch, doi, tries=4, *, transient_only=False):
-    """Retry a Zenodo read unless the record is restricted, missing or withdrawn."""
+def _record(doi, tries=4, *, transient_only=False):
+    """Stop on a restricted, missing or withdrawn record.
+
+    The registry check retries only transient errors and HTML refusals.
+    """
     for _ in range(tries - 1):
         try:
-            return fetch(doi)
+            return fetch_zenodo_record(doi)
         except requests.RequestException as exc:
             status = getattr(exc.response, 'status_code', None)
-            permanent = transient_only and not is_transient(exc, cert_is_transient=False)
+            permanent = transient_only and not is_transient(exc)
             if (permanent or status in (403, 404, 410)) and not _client_refused(exc):
                 raise
             time.sleep(15)
-    return fetch(doi)
+    return fetch_zenodo_record(doi)
 
 
 def test_shared_manifest_records_are_in_a_zenodo_community():
@@ -96,7 +107,7 @@ def test_shared_manifest_records_are_in_a_zenodo_community():
     outside, unread, refused = [], [], None
     for count, doi in enumerate(records):
         try:
-            if not in_community(_record(fetch_zenodo_record, doi)):
+            if not in_community(_record(doi)):
                 outside.append(doi)
         except (requests.RequestException, ValueError, AttributeError) as exc:
             if _client_refused(exc):

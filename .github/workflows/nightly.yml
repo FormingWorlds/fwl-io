@@ -2,8 +2,8 @@ name: Nightly
 
 on:
   schedule:
-    - cron: '17 3 * * 1'
-    - cron: '17 3 * * 3'
+    - cron: '17 3 * * 1'  # Monday at 03:17 UTC warns on unanswered records.
+    - cron: '17 3 * * 3'  # Wednesday and manual runs require an answer.
   workflow_dispatch:
 
 jobs:
@@ -29,6 +29,7 @@ jobs:
           fwl-io check-mirrors | tee mirrors.txt
           codes=("${PIPESTATUS[@]}")
           set -e
+          # Codes 3 and 4 indicate unread pins. A timeout (124) can hide a failure.
           code=${codes[0]}
           if (( codes[1] )); then exit 1; fi
           if grep -Eq '^(UNREACHABLE|UNCHECKED) ' mirrors.txt; then

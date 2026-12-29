@@ -26,12 +26,12 @@ The Dataverse mirror is a separate access surface. Publishing or updating the mi
 
 ## How data is tested
 
-How can we tell if a published dataset still matches its registry? On Monday and Wednesday, the Nightly workflow compares the selected files and checksums in each shared registry with Zenodo. It checks community membership from the same reply. A pull request that changes the shared manifest also checks membership.
+A change to a published record can stop a download. The scheduled checks can detect a change before a user requests the data. On Monday and Wednesday, the Nightly workflow compares the selected files and checksums in each shared registry with Zenodo. It checks community membership from the same reply. A pull request that changes the shared manifest also checks membership.
 
 The workflow checks every `dataverse` pin with `fwl-io check-mirrors`. A wrong pin or a difference from the registry fails the run, even if a different request times out. The summary lists records without an answer. These cause a warning on Monday and a failure on Wednesday or in a manual run.
 
 A separate weekly report lists the datasets without a mirror and the records with a newer version ([The weekly report, the draft and the pin](../How-to/mirror_dataset.md#the-weekly-report-the-draft-and-the-pin)); it changes nothing. A daily check of the PALEOS datasets fails as soon as one of their records has a newer version than its pin, Zenodo no longer serves a pinned record, or no PALEOS record could be read ([fwl-io latest](../Reference/cli.md#fwl-io-latest)).
 
-For an archive dataset, the registry records member names rather than a per-file digest, so a file that is corrupted or truncated on disk after its first fetch is not re-verified by a later fetch that finds the extracted tree already in place. That check does not cover this case either, since it compares registry contents to the Zenodo record, not files already on disk.
+For an archive dataset, the registry holds the checksum of the archive. The stamp lists the extracted files. Neither the scheduled registry check nor a later fetch that reuses the extracted tree detects a change to the contents of a file on disk.
 
 The scheduled drift check in fwl-io covers only the shared manifest. It runs no equivalent check against a model manifest, so drift protection for a model's own datasets is the responsibility of that model's repository, where the same pull-request review already applies to every data change.

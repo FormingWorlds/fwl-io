@@ -177,19 +177,19 @@ For a dataset of the shared manifest, a maintainer can do steps 1 and 2 with the
 
 ## Data that a code also downloads with its own script
 
-A model can also specify a Zenodo record ID outside any manifest, for example in AGNI's `src/get_data.sh`. Update such an ID in a pull request on that model. The Nightly job, `fwl-io check` and `fwl-io check-mirrors` read only the installed manifests.
+A model can also specify a Zenodo record ID outside any manifest, for example in AGNI's `src/get_data.sh`. For the `gases.zip` example, check the record ID in that script as well. If it points to the version you want to replace, update the script in a pull request on that model. The Nightly job, `fwl-io check` and `fwl-io check-mirrors` read only the installed manifests.
 
 [Use fwl-io data from a non-Python code](non_python_codes.md) shows how such a code reads a dataset through the `fwl-io` command.
 
-## What the weekly job checks
+## What the scheduled jobs check
 
-Two things run every week, and neither changes anything: the workflow named **Nightly**, which this section describes, and the weekly report of datasets without a mirror ([The weekly report, the draft and the pin](mirror_dataset.md#the-weekly-report-the-draft-and-the-pin)). A third runs every day and changes nothing either: the PALEOS check `latest-paleos.yaml`, which fails when a PALEOS record has a newer version than its pin ([fwl-io latest](../Reference/cli.md#fwl-io-latest)).
+The **Nightly** workflow checks the shared manifest and all its mirror pins every Monday and Wednesday at 03:17 UTC. The [weekly report](mirror_dataset.md#the-weekly-report-the-draft-and-the-pin) lists missing mirrors and newer records. Each day, `latest-paleos.yaml` checks the PALEOS pins for newer versions with [fwl-io latest](../Reference/cli.md#fwl-io-latest). These jobs leave the pins unchanged.
 
-The **Nightly** workflow checks all records every Monday and Wednesday at 03:17 UTC. Each run also checks all mirror pins.
+- **Check Zenodo registries and community membership** compares the selected file names and checksums with each committed registry. If the log says `registry has drifted`, run `fwl-io sync` on the manifest and inspect the diff. Open a pull request or restore the registry. Each record must belong to `proteus_framework` or `paleos`. [Submit the record to the community](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo) or replace its pin.
+- **Check the DataverseNL mirror pins** runs `fwl-io check-mirrors`. For a pin marked `FAIL`, remove or replace it in a pull request. The command marks a pin it cannot read as `UNREACHABLE`. It marks a pin without a verdict at the deadline as `UNCHECKED`.
 
-- **Check Zenodo registries and community membership** compares the selected file names and checksums with each committed registry. For a difference, run `fwl-io sync` on the manifest and inspect the diff. Open a pull request or restore the registry. Each record must belong to `proteus_framework` or `paleos`. [Submit the record to the community](add_dataset.md#1-bring-the-files-into-the-proteus-framework-community-on-zenodo) or replace its pin.
-- **Check the DataverseNL mirror pins** runs `fwl-io check-mirrors`. For a wrong pin, remove or replace it in a pull request. The command marks a pin it cannot read as `UNREACHABLE`. It marks a pin without a verdict at the deadline as `UNCHECKED`.
+The registry check tries a record up to 4 times. If Zenodo still gives no answer, the check tries each new record once until a record returns. A certificate error that persists after the attempts fails the check.
 
 A wrong checksum, a missing record or a wrong pin fails any run. The summary lists unanswered records and unfinished pins. These cause a warning on Monday and a failure on Wednesday or in a manual run.
 
-The weekly report lists the records with a newer version, and a report changes nothing: a new version stays unused until its owner follows [A record has a new version](#a-record-has-a-new-version). The job reads the manifests installed in its run, which is the shared manifest alone. It does not read the manifest of a model; the repository of that model is the place for such a check.
+A new version stays unused until its owner follows [A record has a new version](#a-record-has-a-new-version). The job reads the manifests installed in its run, which is the shared manifest alone. It does not read the manifest of a model; the repository of that model is the place for such a check.

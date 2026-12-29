@@ -138,6 +138,12 @@ def test_a_refusal_does_not_hide_a_defect_found_before_it(check, defect):
     assert 3 not in reads
 
 
+def test_community_check_retries_a_client_error(check):
+    """The pull request check can recover from a temporary client error."""
+    outcome, _, reads = check([_http_error(401), ACCEPTED])
+    assert (outcome, reads) == ('passed', [1, 1])
+
+
 def test_a_record_outside_the_communities_fails(check):
     """A record that only another community holds fails the check, and the text names it."""
     outcome, text, reads = check([ACCEPTED], [ACCEPTED], [OUTSIDE])
@@ -246,6 +252,9 @@ def _reply(number, registry, community=ACCEPTED):
         (_reply(2, {}), 'no files'),
         ({'id': 2, 'files': [{'key': 'c.dat'}], **ACCEPTED}, 'checksum'),
         ([], 'zenodo.2'),
+        ({'id': 2, 'files': [None], **ACCEPTED}, 'zenodo.2'),
+        ({'id': 42}, 'concept DOI'),
+        (_certificate_error(), 'certificate'),
         (_http_error(404), '404'),
         (_http_error(401), '401'),
         (_http_error(403, 'application/json'), '403'),
@@ -261,6 +270,9 @@ def _reply(number, registry, community=ACCEPTED):
         'empty',
         'no_checksum',
         'malformed',
+        'invalid_file',
+        'wrong_record',
+        'certificate',
         'gone',
         'unauthorised',
         'restricted',
@@ -297,8 +309,10 @@ def test_record_between_timeouts(monkeypatch, tmp_path, answer, fault, policy):
 
     monkeypatch.setattr(requests, 'get', get)
     outcome = pytest.raises(AssertionError, match=fault or 'unanswered')
-    with outcome if fault or policy == 'fail' else nullcontext():
+    with outcome if fault or policy == 'fail' else nullcontext() as error:
         live.test_committed_registries_match_live_zenodo_records()
+    if policy == 'fail':
+        assert all(pins[i].zenodo in str(error.value) for i in (0, 2))
     # After an outage, probe each new DOI once until Zenodo sends a record.
     recovered = isinstance(answer, dict) and 'files' in answer
     assert reads == [1] * TRIES + [2] + [3] * (TRIES if recovered else 1)
@@ -318,13 +332,13 @@ def _selections(doi):
     ]
 
 
-@pytest.mark.parametrize('bad_registry', [False, True])
+@pytest.mark.parametrize('bad_registry', [None, ValueError, OSError])
 def test_unanswered_shared_record(monkeypatch, tmp_path, bad_registry, capsys):
     """Retry a shared DOI once per attempt and still check each local registry."""
     doi = '10.5281/zenodo.5'
     pins = _selections(doi)
     if bad_registry:
-        pins[-1].registry.side_effect = ValueError('invalid registry')
+        pins[-1].registry.side_effect = bad_registry('invalid registry')
     summary = tmp_path / 'summary'
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))
     monkeypatch.setenv('FWL_UNANSWERED', 'warn')
