@@ -34,11 +34,15 @@ The process times each attempt, including DOI resolution and the checksum test. 
 
 1. Servers that meet neither condition below.
 2. Slow servers. A verified file of at most 64 KiB that takes at least 5 seconds counts as slow. Larger files have no speed test.
-3. Servers that gave a connection or read timeout, HTTP 429 or any HTTP 5xx response, even for a large file.
+3. Servers that could not be reached, gave a read timeout, or answered with HTTP 429 or any HTTP 5xx response, even for a large file.
 
-A connection or read timeout, HTTP 429 or HTTP 5xx during DOI resolution counts against the provider of that DOI. A refused connection or HTTP 408 can trigger a retry without a change of order.
+A server is not reached when it refuses the connection, does not accept it within 10 s, has a name or address that cannot be found, or when the proxy fails. The 10 s hold for each address of a host in turn, so a silent host with 3 addresses costs 30 s.
 
-A server can move down this list but never back up during the same process. Servers in the same group keep their declared order. If both servers time out, Zenodo comes first again. A forked child inherits the order from its parent.
+If a round tries 2 or more servers and reaches none, the likely cause is the network of your own machine, so the order stays. If the last round reaches no server and none answered with HTTP 403 before, the error ends with `No server could be reached. The network connection of this machine may be down.`
+
+A failure of point 3 during DOI resolution counts against the provider of that DOI. HTTP 408, or a connection that breaks off later, can trigger a retry without a change of order.
+
+A server can move down this list but never back up during the same process. In group 3, the server that failed last goes last, so one HTTP 429 from the good server puts a dead one first for one attempt only. Servers that fail in the same round, and servers in the same other group, keep their declared order. A forked child inherits the order from its parent.
 
 The first successful switch to a preferred server produces a notice such as `Using DataverseNL because Zenodo was slow.` It appears once per pair of servers. Processes that need the same file share its download lock.
 
