@@ -569,7 +569,7 @@ class Fetcher:
                     log.warning('mirror failed for %s: %s', fname, reason)
                     continue
                 elapsed = time.monotonic() - start
-                _move_last(unavailable)
+                _move_last(unavailable - {provider})
                 _report_switch(providers[self.mirrors[0]], provider)
                 if elapsed >= _SLOW_SECONDS and Path(got).stat().st_size <= _SMALL_FILE_BYTES:
                     _rank.setdefault(provider, _SLOW)
