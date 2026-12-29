@@ -949,14 +949,7 @@ def apply_prune(
     unsupported = _delete_unsupported()
     if unsupported is not None:
         return _refused(report, unsupported)
-    stray = next(
-        (
-            c
-            for c in report.candidates
-            if not (c.path.is_relative_to(root) or _inside(c.path, root))
-        ),
-        None,
-    )
+    stray = next((c for c in report.candidates if not c.path.is_relative_to(root)), None)
     if stray is not None:
         return _refused(
             report, f'the plan lists {stray.path}, outside {root}; it was built for another root'

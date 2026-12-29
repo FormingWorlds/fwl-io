@@ -498,15 +498,11 @@ def _referenced_symlink_targets(referenced: set[Path]) -> tuple[set[Path], str |
         except OSError as exc:
             return set(), f'incomplete scan at {ref}: {exc}'
         try:
-            entries = _checked_tree(ref)
+            for entry, info in _checked_tree(ref).items():
+                if stat.S_ISLNK(info.st_mode):
+                    targets.update(_symlink_hops(entry))
         except OSError as exc:
             return set(), str(exc)
-        for entry, info in entries.items():
-            if stat.S_ISLNK(info.st_mode):
-                try:
-                    targets.update(_symlink_hops(entry))
-                except OSError as exc:
-                    return set(), f'incomplete scan at {entry}: {exc}'
     return targets, None
 
 
