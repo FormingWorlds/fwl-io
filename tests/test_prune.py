@@ -2213,6 +2213,45 @@ def test_an_untestable_lock_file_blocks_with_its_own_reason(tmp_path, monkeypatc
         os.chmod(lock, stat.S_IRWXU)
 
 
+@pytest.mark.parametrize('inside_candidate', [False, True], ids=['user', 'candidate'])
+def test_unreadable_child_listed_as_a_file(tmp_path, monkeypatch, inside_candidate):
+    """A failed directory lookup can put a directory in the file list of os.walk."""
+    _install_manifest(monkeypatch, _write_manifest(tmp_path))
+    root = tmp_path / 'data'
+    old = _make_tree(root)['superseded']
+    shut = (old if inside_candidate else root / 'my_runs') / 'shut'
+    inner = shut / 'inner'
+    inner.mkdir(parents=True)
+    walk, lstat = os.walk, os.lstat
+    seen = []
+
+    def walk_tree(*args, **kwargs):
+        """Model a filesystem that needs a stat call for the entry type."""
+        for parent, directories, files in walk(*args, **kwargs):
+            if Path(parent) == shut:
+                directories.remove(inner.name)
+                files.append(inner.name)
+                seen.append(parent)
+            yield parent, directories, files
+
+    def lookup(path, *args, **kwargs):
+        """Deny search permission on the parent of the hidden directory."""
+        if path == inner:
+            raise PermissionError(f'Cannot inspect {inner}')
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'walk', walk_tree)
+    monkeypatch.setattr(os, 'lstat', lookup)
+    report = prune_versions(data_root=root, delete=True)
+    assert seen
+    if inside_candidate:
+        assert _states(report)[f'{SUBDIR}/r{OLD_RECID}'] == UNRECOGNISED
+    else:
+        assert report.scan_error is not None
+    assert (old / _STAMP_FILENAME).is_file()
+    assert inner.is_dir()
+
+
 def test_an_unsearchable_directory_in_a_user_subtree_is_a_scan_error(tmp_path, monkeypatch):
     """A listable but unsearchable directory stops deletion with a reason instead of raising."""
     _skip_if_root()
