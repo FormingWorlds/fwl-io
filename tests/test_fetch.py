@@ -1864,7 +1864,16 @@ def test_mirror_order_alternate_fails(mirrors):
     assert all(path.read_bytes() == mirrors.body for path in paths)
 
 
-@pytest.mark.parametrize('status', [401, 404, 408, 429, 500, 501, 503, 505])
+def test_mirror_order_403_across_rounds(mirrors, caplog):
+    """Retry only the second host when the first refused and the second timed out."""
+    mirrors.replies = [(0, 403), (0, requests.Timeout())]
+    assert mirrors.make().fetch('a').read_bytes() == mirrors.body
+    assert mirrors.calls == [PRIMARY, SECONDARY, SECONDARY]
+    assert mirrors.waits == [10]
+    assert 'host refused' in caplog.text and 'temporary' in caplog.text
+
+
+@pytest.mark.parametrize('status', [400, 401, 403, 404, 408, 410, 429, 500, 501, 503, 505, 599])
 @pytest.mark.parametrize('body', [b'{}', b'<html>error</html>'], ids=['json', 'html'])
 @pytest.mark.parametrize(
     'doi, landing',
@@ -1891,6 +1900,9 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status, body
         elif '/api/' in request.url:
             response.status_code = status
             response.raw = io.BytesIO(body)
+            response.headers['Content-Type'] = (
+                'text/html' if body.startswith(b'<') else 'application/json'
+            )
             metadata.append(response.raw)
         return response
 
@@ -1906,7 +1918,9 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status, body
     fetcher.fetch('b')
     assert '/api/' in urls[1]
     assert urls[2] == alternate + 'a'
-    assert urls[3:] == (urls[:2] if status in (401, 404, 408) else []) + [alternate + 'b']
+    assert urls[3:] == (urls[:2] if status in (400, 401, 403, 404, 408, 410) else []) + [
+        alternate + 'b'
+    ]
 
     waits = []
     monkeypatch.setattr('time.sleep', waits.append)
@@ -1914,11 +1928,13 @@ def test_mirror_order_metadata(monkeypatch, tmp_path, doi, landing, status, body
     urls.clear()
     with pytest.raises(DownloadError, match="could not obtain 'c' from any mirror") as failure:
         only.fetch('c')
-    assert waits == ([10, 30, 60] if status in (408, 429, 500, 503) else [])
+    assert waits == ([10, 30, 60] if status in (408, 429, 500, 503, 599) else [])
     assert len(urls) == 2 * (1 + len(waits))
     assert urls == urls[:2] * (1 + len(waits))
     assert f'{status} ' in str(failure.value)
     assert metadata and all(stream.closed for stream in metadata)
+    if status == 403:
+        assert 'host refused' in str(failure.value) and 'temporary' in str(failure.value)
 
 
 def test_mirror_order_worst_rank(mirrors):
