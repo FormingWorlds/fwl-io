@@ -325,12 +325,62 @@ def test_latest_with_one_record_unread_warns_with_exit_3(monkeypatch, capsys):
     assert 'UNREADABLE p.b: Zenodo 2: down' in out and 'STALE' not in out
 
 
-def test_latest_with_no_record_read_fails_with_exit_4(monkeypatch, capsys):
-    """Zenodo read for no record, by passing faults only: the check saw nothing, exit 4."""
+@pytest.mark.parametrize('code', [403, 429, 503, None], ids=['403', '429', '503', 'network'])
+def test_latest_with_no_record_read_for_now_exits_6(monkeypatch, capsys, code):
+    """Zenodo refuses or cannot be reached for every record: exit 6, and no record is gone."""
     ds = [_ds('p.a', 1), _ds('p.b', 2)]
-    err = requests.ConnectionError('down')
-    assert _latest_cli(monkeypatch, ds, {'1': err, '2': err}) == 4
-    assert capsys.readouterr().out.count('UNREADABLE') == 2
+    err = _http(code) if code else requests.ConnectionError('down')
+    assert _latest_cli(monkeypatch, ds, {'1': err, '2': err}) == 6
+    out = capsys.readouterr().out
+    assert out.count('UNREADABLE') == 2 and 'GONE' not in out and 'Retry-After' not in out
+
+
+@pytest.mark.parametrize('code', [404, 410])
+def test_latest_with_every_record_gone_exits_4(monkeypatch, capsys, code):
+    """Zenodo serves no pinned record any more: exit 4, which a later attempt cannot clear."""
+    ds = [_ds('p.a', 1), _ds('p.b', 2)]
+    assert _latest_cli(monkeypatch, ds, {'1': _http(code), '2': _http(code)}) == 4
+    out = capsys.readouterr().out
+    assert out.count('GONE') == 2 and 'UNREADABLE' not in out
+
+
+def test_latest_with_one_record_gone_and_the_rest_refused_exits_4(monkeypatch, capsys):
+    """A record that is gone decides over records that Zenodo refuses for now."""
+    ds = [_ds('p.a', 1), _ds('p.b', 2)]
+    assert _latest_cli(monkeypatch, ds, {'1': _http(403), '2': _http(404)}) == 4
+    out = capsys.readouterr().out
+    assert 'UNREADABLE p.a' in out and 'GONE p.b' in out
+
+
+def test_latest_with_one_of_four_records_refused_warns_with_exit_3(monkeypatch, capsys):
+    """A 403 for 1 of 4 records: the other 3 were checked, exit 3."""
+    ds = [_ds(f'p.{i}', i) for i in range(1, 5)]
+    newest = {'1': '1', '2': '2', '3': '3', '4': _http(403)}
+    assert _latest_cli(monkeypatch, ds, newest) == 3
+    out = capsys.readouterr().out
+    assert 'UNREADABLE p.4' in out and 'newest version pinned: 3,' in out
+
+
+@pytest.mark.parametrize(
+    'header, suffix',
+    [
+        ('1200', ' (Retry-After: 1200 s)'),
+        ('0', ' (Retry-After: 0 s)'),
+        ('Fri, 01 Jan 2027 15:00:00 GMT', ''),
+        ('-5', ''),
+        ('1.5', ''),
+        ('\u0661', ''),
+        ('', ''),
+    ],
+)
+def test_latest_prints_the_retry_after_of_a_refusal(monkeypatch, capsys, header, suffix):
+    """Whole seconds of a Retry-After header end the UNREADABLE line; another form is left out."""
+    reply = requests.Response()
+    reply.status_code, reply.headers['Retry-After'] = 429, header
+    error = requests.HTTPError('slow down', response=reply)
+    assert _latest_cli(monkeypatch, [_ds('p.a', 1)], {'1': error}) == 6
+    line = capsys.readouterr().out.splitlines()[0]
+    assert line == f'UNREADABLE p.a: Zenodo 1: slow down{suffix}'
 
 
 def test_latest_with_every_pin_current_prints_only_the_count(monkeypatch, capsys):
@@ -488,7 +538,8 @@ def test_a_4xx_status_on_an_error_other_than_httperror_is_a_passing_fault(monkey
         ({'manifest_errors': {'m': 'x'}, 'stale': {'a': 'x'}}, 1),
         ({'stale': {'a': 'x'}, 'gone': {'b': 'x'}}, 5),
         ({'ok': ['a'], 'gone': {'b': 'x'}}, 4),
-        ({'unreadable': {'b': 'x'}}, 4),
+        ({'unreadable': {'b': 'x'}, 'gone': {'c': 'x'}}, 4),
+        ({'unreadable': {'b': 'x'}}, 6),
         ({'ok': ['a'], 'unreadable': {'b': 'x'}}, 3),
         ({'ok': ['a']}, 0),
     ],
@@ -496,15 +547,16 @@ def test_a_4xx_status_on_an_error_other_than_httperror_is_a_passing_fault(monkey
         'manifest over stale',
         'stale over gone',
         'gone',
+        'gone over none read',
         'none read',
         'one unread',
         'all current',
     ],
 )
 def test_the_latest_exit_code_follows_its_precedence(groups, code):
-    """1 before 5 before 4 before 3 before 0, and no record read is 4."""
+    """1 before 5 before 4 before 6 before 3 before 0."""
     assert status.latest_exit_code(StatusReport(**groups)) == code
-    assert StatusReport(**groups).exit_code == (code if code != 4 or 'gone' in groups else 3)
+    assert StatusReport(**groups).exit_code == (3 if code == 6 else code)
 
 
 def test_the_report_of_mirror_status_shows_a_gone_record():
