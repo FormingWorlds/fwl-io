@@ -18,6 +18,7 @@ WORKFLOW = Path(__file__).parents[1] / '.github' / 'workflows' / 'latest-paleos.
 # Each call takes the next "<exit code> <output>" of the plan; a call too many exits 99.
 FAKE_FWL_IO = """#!/bin/bash
 echo "$*" >> calls
+echo "a message on stderr" >&2
 line=$(sed -n "$(wc -l < calls | tr -d ' ')p" plan)
 printf '%b\n' "${line#* }"
 exit "${line%% *}"
@@ -73,7 +74,7 @@ def test_a_good_answer_ends_the_attempts(tmp_path):
     assert calls == ['latest --prefix interior.eos.paleos'] * 3
     assert sleeps == [300, 900]
     assert summary.count('403 Client Error') == 2 and 'all current' in summary
-    assert summary.count('```') == 6
+    assert summary.count('```') == 6 and summary.count('a message on stderr') == 3
 
 
 def test_a_refusal_of_every_attempt_fails(tmp_path):
