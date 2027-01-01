@@ -1,7 +1,7 @@
 name: PALEOS pins at their newest Zenodo version
 
-# Reads Zenodo only, with no token: one API call per pinned PALEOS record. When Zenodo refuses
-# or cannot be reached for every record, it asks again after each wait in WAITS, then fails.
+# Reads Zenodo only, with no token: one API call per pinned PALEOS record and attempt. While no
+# record can be read, the next attempt follows after the waits in WAITS; the last one decides.
 # A newer version or a pinned record that is gone fails at once; some unread records only warn.
 
 on:
@@ -29,19 +29,19 @@ jobs:
       - name: Compare each PALEOS pin with its newest Zenodo version
         shell: bash
         env:
-          # Seconds before each new attempt; a longer Retry-After of Zenodo wins.
+          # Seconds before each new attempt. A longer Retry-After of Zenodo replaces a wait;
+          # one of more than an hour ends the attempts.
           WAITS: "300 900 1800"
         run: |
           set +e
           for wait in ${WAITS} last; do
-            echo '```' >> "${GITHUB_STEP_SUMMARY}"
             fwl-io latest --prefix interior.eos.paleos 2>&1 | tee latest.txt
             code=${PIPESTATUS[0]}
-            { cat latest.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+            { echo '```'; cat latest.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
             if [ "${code}" -ne 6 ] || [ "${wait}" = last ]; then break; fi
             asked=$(sed -n 's/.*(Retry-After: \([0-9]*\) s)$/\1/p' latest.txt | sort -n | tail -n 1)
-            # Zenodo asks for more than an hour: fail now, do not ask earlier than it allows.
-            if [ "${asked:-0}" -gt 3600 ]; then break; fi
+            # "! -le" also stops on a number too large for the shell to compare.
+            if ! [ "${asked:-0}" -le 3600 ]; then break; fi
             if [ "${asked:-0}" -gt "${wait}" ]; then wait=${asked}; fi
             echo "No PALEOS record could be read; next attempt in ${wait} s"
             sleep "${wait}"

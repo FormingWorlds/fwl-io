@@ -204,8 +204,11 @@ def newer_versions(
             except Exception as exc:  # noqa: BLE001 -- reported per dataset, never raised
                 newest[recid] = exc
         if isinstance(newest[recid], Exception):
-            group = report.gone if _gone(newest[recid]) else report.unreadable
-            group[name] = f'Zenodo {recid}: {newest[recid]}{_retry_after(newest[recid])}'
+            why = f'Zenodo {recid}: {newest[recid]}'
+            if _gone(newest[recid]):
+                report.gone[name] = why
+            else:
+                report.unreadable[name] = why + _retry_after(newest[recid])
         elif newest[recid] != recid:
             report.stale[name] = f'pins Zenodo {recid}, newest version is {newest[recid]}'
         else:
@@ -230,7 +233,7 @@ def _gone(exc: Exception) -> bool:
 def _retry_after(exc: Exception) -> str:
     """Return ``' (Retry-After: <n> s)'`` when the failed reply asks for a wait in whole
     seconds, else an empty string (no reply, no such header, or a date in it)."""
-    wait = getattr(getattr(exc, 'response', None), 'headers', {}).get('Retry-After', '')
+    wait = getattr(getattr(exc, 'response', None), 'headers', {}).get('Retry-After', '').strip()
     return f' (Retry-After: {wait} s)' if wait.isascii() and wait.isdigit() else ''
 
 
