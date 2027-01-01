@@ -1,8 +1,8 @@
 name: PALEOS pins at their newest Zenodo version
 
-# Reads Zenodo only, with no token, and looks up each pinned PALEOS record once per attempt. When
-# no record could be read, it tries again up to 3 times (see WAITS below), then fails. A newer
-# version or a pinned record that is gone fails at once; some unread records only warn.
+# Reads Zenodo only, with no token: each pinned PALEOS record is looked up once per attempt. A
+# new attempt (at most 3, see WAITS) follows only when no record could be read for now, and the
+# last one decides: a newer version, a record that is gone or no record read fails the run.
 
 on:
   schedule:

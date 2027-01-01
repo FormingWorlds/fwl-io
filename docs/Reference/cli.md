@@ -172,7 +172,7 @@ When more than one row applies, the exit status is that of the first one:
 | 1 | A manifest is left out of discovery, no dataset key starts with the prefix, or offline mode is active. |
 | 5 | A newer version of a pinned record exists (STALE). |
 | 4 | A pinned record is gone, for example HTTP 404 or 410 (GONE). |
-| 6 | No record could be read for now: Zenodo refused (for example HTTP 403 or 429), failed (HTTP 5xx) or could not be reached. No pin was checked. |
+| 6 | No record could be read for now, for example because Zenodo refused (HTTP 403 or 429), failed (HTTP 5xx) or could not be reached. No pin was checked. |
 | 3 | Some records could not be read for now; each of the others is the newest version. |
 | 0 | Every pin is the newest version. |
 
