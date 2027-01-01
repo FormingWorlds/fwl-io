@@ -7,25 +7,29 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import requests
+
+from fwl_io.mirror_status import _retry_after
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
 
 WORKFLOW = Path(__file__).parents[1] / '.github' / 'workflows' / 'latest-paleos.yaml'
 
-# Each call takes the next "<exit code> <output line>" of the plan; a call too many exits 99.
+# Each call takes the next "<exit code> <output>" of the plan; a call too many exits 99.
 FAKE_FWL_IO = """#!/bin/bash
 echo "$*" >> calls
 line=$(sed -n "$(wc -l < calls | tr -d ' ')p" plan)
-echo "${line#* }"
+printf '%b\n' "${line#* }"
 exit "${line%% *}"
 """
 FAKE_SLEEP = '#!/bin/bash\necho "$1" >> sleeps\n'
 
 
 def _step(tmp_path, *plan, waits=None):
-    """Run the last step of the workflow; return its result, the calls, the waits, the summary."""
+    """Run the check of the workflow; return its result, the calls, the waits, the summary."""
     text = WORKFLOW.read_text()
-    script = textwrap.dedent(text[text.rindex('run: |\n') + len('run: |\n') :])
+    step = text[text.index('- name: Compare each PALEOS pin') :]
+    script = textwrap.dedent(re.search(r'run: \|\n((?: {10}.*\n)+)', step).group(1))
     if waits is None:
         waits = re.search(r'^ +WAITS: "([\d ]+)"$', text, re.MULTILINE).group(1)
     for name, body in (('fwl-io', FAKE_FWL_IO), ('sleep', FAKE_SLEEP)):
@@ -48,7 +52,18 @@ def _step(tmp_path, *plan, waits=None):
     return done, calls, sleeps, (tmp_path / 'summary').read_text()
 
 
-REFUSED = '6 UNREADABLE interior.eos.paleos_iron: Zenodo 1: 403 Client Error'
+def _refused(*asked):
+    """A plan line of exit 6 with one unread record per Retry-After in ``asked``."""
+    lines = []
+    for wait in asked:
+        reply = requests.Response()
+        reply.headers['Retry-After'] = wait
+        suffix = _retry_after(requests.HTTPError(response=reply))
+        lines.append(f'UNREADABLE interior.eos.paleos: Zenodo 1: 403 Client Error{suffix}')
+    return '6 ' + '\\n'.join([*lines, 'newest version pinned: 0'])
+
+
+REFUSED = _refused('')
 
 
 def test_a_good_answer_ends_the_attempts(tmp_path):
@@ -96,19 +111,26 @@ def test_a_newer_version_after_a_refusal_fails_without_more_waits(tmp_path):
 
 @pytest.mark.parametrize(
     'asked, wait',
-    [('299', 300), ('1200', 1200), ('3600', 3600), ('007', 300)],
+    [
+        (['299'], 300),
+        (['3600'], 3600),
+        (['0800'], 800),
+        (['900', '', '1200', '1000'], 1200),
+        (['a date'], 300),
+    ],
+    ids=['shorter', 'one hour', 'leading zero', 'longest of several', 'no seconds'],
 )
 def test_a_longer_retry_after_sets_the_wait(tmp_path, asked, wait):
-    """A Retry-After above the planned wait replaces it for that attempt only."""
-    refused = f'{REFUSED} (Retry-After: {asked} s)'
-    done, _, sleeps, _ = _step(tmp_path, refused, REFUSED, '0 all current')
+    """The longest Retry-After of an attempt replaces a shorter planned wait, once."""
+    done, _, sleeps, _ = _step(tmp_path, _refused(*asked), REFUSED, '0 all current')
     assert done.returncode == 0
     assert sleeps == [wait, 900]
 
 
-def test_a_retry_after_above_one_hour_ends_the_attempts(tmp_path):
+@pytest.mark.parametrize('asked', ['3601', '9' * 30])
+def test_a_retry_after_above_one_hour_ends_the_attempts(tmp_path, asked):
     """Zenodo asks for more than an hour: no earlier request is sent, and the step is red."""
-    done, calls, sleeps, _ = _step(tmp_path, f'{REFUSED} (Retry-After: 3601 s)')
+    done, calls, sleeps, _ = _step(tmp_path, _refused('60', asked))
     assert (done.returncode, len(calls), sleeps) == (1, 1, [])
     assert '::error title=Zenodo refused or not reachable::' in done.stdout
 

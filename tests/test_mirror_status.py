@@ -366,6 +366,7 @@ def test_latest_with_one_of_four_records_refused_warns_with_exit_3(monkeypatch, 
     [
         ('1200', ' (Retry-After: 1200 s)'),
         ('0', ' (Retry-After: 0 s)'),
+        ('1200 \t', ' (Retry-After: 1200 s)'),
         ('Fri, 01 Jan 2027 15:00:00 GMT', ''),
         ('-5', ''),
         ('1.5', ''),
@@ -381,6 +382,15 @@ def test_latest_prints_the_retry_after_of_a_refusal(monkeypatch, capsys, header,
     assert _latest_cli(monkeypatch, [_ds('p.a', 1)], {'1': error}) == 6
     line = capsys.readouterr().out.splitlines()[0]
     assert line == f'UNREADABLE p.a: Zenodo 1: slow down{suffix}'
+
+
+def test_latest_prints_no_retry_after_for_a_record_that_is_gone(monkeypatch, capsys):
+    """A wait does not bring back a record that is gone, so its GONE line names none."""
+    reply = requests.Response()
+    reply.status_code, reply.headers['Retry-After'] = 410, '60'
+    error = requests.HTTPError('gone', response=reply)
+    assert _latest_cli(monkeypatch, [_ds('p.a', 1)], {'1': error}) == 4
+    assert capsys.readouterr().out.splitlines()[0] == 'GONE p.a: Zenodo 1: gone'
 
 
 def test_latest_with_every_pin_current_prints_only_the_count(monkeypatch, capsys):
