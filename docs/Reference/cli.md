@@ -163,7 +163,20 @@ Lists the datasets of the installed manifests whose Dataverse mirror needs work:
 fwl-io latest [--prefix PREFIX]
 ```
 
-Checks that the Zenodo record each dataset pins is the newest version of that record, for every dataset of the installed manifests whose key starts with `PREFIX` (all datasets without it). It reads `<record>/versions/latest` once per pinned record (Zenodo answers it with a redirect to the newest version), with no retry, and nothing else. A dataset with a newer version is a STALE line (the manifest needs a new pin). A record that Zenodo does not serve (HTTP 4xx other than 401, 403, 408 and 429, or a reply without a record id) is a GONE line; any other read failure (a connection fault, a timeout, a cut body, a reply that is not JSON, HTTP 401, 403, 408, 429 or 5xx) is an UNREADABLE line. A key that more than one dataset declares is named `<key> (Zenodo <record>)` on each line, once per declaration. A last line counts the datasets whose pin is the newest version, those with a newer version and those not checked, gone ones included. A prefix that no dataset key starts with exits 1, so a mistyped prefix never passes. Exit is 1 when a manifest is left out of discovery or offline mode is active, 5 when a newer version exists, 4 when a record is gone or no record could be read, 3 when the only problem is a record that could not be read for now, and 0 otherwise. The workflow `latest-paleos.yaml` runs `fwl-io latest --prefix interior.eos.paleos` each day and fails on every exit status other than 0 and 3; on exit 3 it leaves a warning, and the unread datasets were not checked. A Zenodo outage that lasts a day and covers every PALEOS record therefore gives one failed run that day.
+Checks that the Zenodo record each dataset pins is the newest version of that record, for every dataset of the installed manifests whose key starts with `PREFIX` (all datasets without it). It reads `<record>/versions/latest` once per pinned record (Zenodo answers it with a redirect to the newest version), with no retry, and nothing else. A dataset with a newer version is a STALE line (the manifest needs a new pin). A record that Zenodo does not serve (HTTP 4xx other than 401, 403, 408 and 429, or a reply without a record id) is a GONE line; any other read failure (a connection fault, a timeout, a cut body, a reply that is not JSON, HTTP 401, 403, 408, 429 or 5xx) is an UNREADABLE line, which ends with `(Retry-After: <n> s)` when the `Retry-After` header of the reply asks for a wait in seconds (a date in that header is left out). A key that more than one dataset declares is named `<key> (Zenodo <record>)` on each line, once per declaration. A last line counts the datasets whose pin is the newest version, those with a newer version and those not checked, gone ones included. A prefix that no dataset key starts with exits 1, so a mistyped prefix never passes.
+
+When more than one row applies, the exit status is that of the first one:
+
+| Exit | Meaning |
+| --- | --- |
+| 1 | A manifest is left out of discovery, no dataset key starts with the prefix, or offline mode is active. |
+| 5 | A newer version of a pinned record exists (STALE). |
+| 4 | A pinned record is gone, for example HTTP 404 or 410 (GONE). |
+| 6 | No record could be read for now, for example because Zenodo refused (HTTP 403 or 429), failed (HTTP 5xx) or could not be reached. No pin was checked. |
+| 3 | Some records could not be read for now; each of the others is the newest version. |
+| 0 | Every pin is the newest version. |
+
+The workflow `latest-paleos.yaml` runs `fwl-io latest --prefix interior.eos.paleos` each day. On exit 6 it runs the command again, up to 3 times, after 5, 15 and 30 minutes; the longest `Retry-After` of an attempt replaces a shorter wait. It fails when the last attempt also gives exit 6, or without a further attempt when a `Retry-After` is above one hour. Exit 3 leaves a warning, and the unread datasets were not checked. Every other non-zero exit status fails the run at once.
 
 ## fwl-io mirror-sync
 

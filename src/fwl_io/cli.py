@@ -651,8 +651,8 @@ def main(argv: list[str] | None = None) -> int:
     p_latest = sub.add_parser(
         'latest',
         help='check that each pinned Zenodo record is its newest version, one API call per '
-        'record (exit 5 when a newer version exists, 4 when a record is gone or none could be '
-        'read, 3 when a record could not be read for now)',
+        'record (exit 5 when a newer version exists, 4 when a record is gone, 6 when no record '
+        'could be read for now, 3 when some could not)',
     )
     p_latest.add_argument(
         '--prefix', default='', help='check only datasets whose key starts with this'

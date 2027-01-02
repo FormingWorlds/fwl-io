@@ -1,8 +1,8 @@
 name: PALEOS pins at their newest Zenodo version
 
-# Reads Zenodo only: one API call per pinned PALEOS record, no retry, no token. A newer
-# version, a pinned record that is gone, or no record read at all fails the run, so the
-# scheduled run sends its failure notice; a passing read fault on one record warns.
+# Reads Zenodo only, with no token: each pinned PALEOS record is looked up once per attempt. A
+# new attempt (at most 3, see WAITS) follows only when no record could be read for now, and the
+# last one decides: a newer version, a record that is gone or no record read fails the run.
 
 on:
   schedule:
@@ -28,15 +28,28 @@ jobs:
 
       - name: Compare each PALEOS pin with its newest Zenodo version
         shell: bash
+        env:
+          # Seconds before each new attempt. A longer Retry-After of Zenodo replaces a wait;
+          # one of more than an hour ends the attempts.
+          WAITS: "300 900 1800"
         run: |
-          echo '```' >> "${GITHUB_STEP_SUMMARY}"
           set +e
-          fwl-io latest --prefix interior.eos.paleos 2>&1 | tee -a "${GITHUB_STEP_SUMMARY}"
-          code=${PIPESTATUS[0]}
-          echo '```' >> "${GITHUB_STEP_SUMMARY}"
+          for wait in ${WAITS} last; do
+            fwl-io latest --prefix interior.eos.paleos 2>&1 | tee latest.txt
+            code=${PIPESTATUS[0]}
+            { echo '```'; cat latest.txt; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+            if [ "${code}" -ne 6 ] || [ "${wait}" = last ]; then break; fi
+            asked=$(sed -n 's/.*(Retry-After: \([0-9]*\) s)$/\1/p' latest.txt | sort -n | tail -n 1)
+            # "! -le" also stops on a number too large for the shell to compare.
+            if ! [ "${asked:-0}" -le 3600 ]; then break; fi
+            if [ "${asked:-0}" -gt "${wait}" ]; then wait=${asked}; fi
+            echo "No PALEOS record could be read; next attempt in ${wait} s"
+            sleep "${wait}"
+          done
           case "${code}" in
+            6) echo "::error title=Zenodo refused or not reachable::no PALEOS record could be read, so no pin was checked; see the summary"; exit 1 ;;
             5) echo "::error title=Newer PALEOS tables on Zenodo::pin the newest version in the shared manifest; see the summary"; exit 1 ;;
-            4) echo "::error title=PALEOS record gone or not read::a pinned PALEOS record is gone, or none could be read; see the summary"; exit 1 ;;
+            4) echo "::error title=PALEOS record gone::Zenodo no longer serves a pinned PALEOS record; see the summary"; exit 1 ;;
             3) echo "::warning title=Zenodo not fully read::a PALEOS record could not be read; see the summary"; exit 0 ;;
             *) exit "${code}" ;;
           esac

@@ -204,8 +204,11 @@ def newer_versions(
             except Exception as exc:  # noqa: BLE001 -- reported per dataset, never raised
                 newest[recid] = exc
         if isinstance(newest[recid], Exception):
-            group = report.gone if _gone(newest[recid]) else report.unreadable
-            group[name] = f'Zenodo {recid}: {newest[recid]}'
+            why = f'Zenodo {recid}: {newest[recid]}'
+            if _gone(newest[recid]):
+                report.gone[name] = why
+            else:
+                report.unreadable[name] = why + _retry_after(newest[recid])
         elif newest[recid] != recid:
             report.stale[name] = f'pins Zenodo {recid}, newest version is {newest[recid]}'
         else:
@@ -227,16 +230,26 @@ def _gone(exc: Exception) -> bool:
     )
 
 
+def _retry_after(exc: Exception) -> str:
+    """Return ``' (Retry-After: <n> s)'`` when the failed reply asks for a wait in whole
+    seconds, else an empty string (no reply, no such header, or a date in it)."""
+    wait = getattr(getattr(exc, 'response', None), 'headers', {}).get('Retry-After', '').strip()
+    return f' (Retry-After: {wait} s)' if wait.isascii() and wait.isdigit() else ''
+
+
 def latest_exit_code(report: StatusReport) -> int:
     """Return the exit status of ``fwl-io latest`` for a :func:`newer_versions` report.
 
-    1 for a manifest left out, 5 for a newer version, 4 for a record that is gone or when
-    no record was read, 3 when only a passing read failure is left, else 0.
+    1 for a manifest left out, 5 for a newer version, 4 for a record that is gone, 6 when
+    Zenodo refused or could not be reached for every record, 3 when that holds for some of
+    the records only, else 0.
     """
     if report.manifest_errors:
         return 1
     if report.stale:
         return 5
-    if report.gone or (report.unreadable and not report.ok):
+    if report.gone:
         return 4
-    return 3 if report.unreadable else 0
+    if report.unreadable:
+        return 3 if report.ok else 6
+    return 0
